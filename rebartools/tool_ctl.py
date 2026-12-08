@@ -1337,6 +1337,11 @@ class ToolCtl:
         self._in_fallback = False  # intent-decoder replay guard (no recursion)
         self._last_question = None  # last question-shaped turn (pronoun binding)
         self._last_tool = None      # the tool that answered it, for corrections
+        # the text that was actually answered, which is not the same as the
+        # last question-shaped turn: "bread total" is a request and is still
+        # the thing a correction is about, and a correction that attaches to
+        # an older ask teaches the wrong question
+        self._last_ask = None
         self._route_correction = None  # correction applied to the current turn
         # last-resort web search: when routing and the decoder both find
         # nothing, the question may leave for the web instead of a
@@ -6191,14 +6196,36 @@ class ToolCtl:
         return None
 
     def _corrected_tool(self, text):
-        """The correction that already covers this exact question, if any."""
-        for e in reversed(self._corrections_get()):
-            if e.get("kind") != "intent":
-                continue
-            if not self._same_ask(e.get("phrase"), text):
-                continue
-            if e.get("tool") in self.tools:
+        """The correction that already covers this question, if any.
+
+        Two ways a correction covers a question. The same ask, word for word
+        apart from noise, is the correction coming back and the plainest case.
+        A question that names the same subject and asks for the same shape is
+        covered too, because what the owner corrected was a topic, not a
+        sentence: learning that stops at the exact wording is a lookup table
+        wearing the name. The shape has to agree so a question about adding
+        milk is not dragged into a spending total.
+        """
+        records = [e for e in reversed(self._corrections_get())
+                   if e.get("kind") == "intent"
+                   and e.get("tool") in self.tools]
+        for e in records:
+            if self._same_ask(e.get("phrase"), text):
                 return e
+        low = (text or "").lower()
+        for e in records:
+            word = (e.get("subject") or "").strip()
+            if not word:
+                continue
+            if not re.search(r"\b%s\b" % re.escape(word), low):
+                continue
+            plan = aggregate_plan(low, self.tools.get(e.get("tool")) or {})
+            kind = plan.get("kind") if isinstance(plan, dict) else None
+            if e.get("shape") and kind != e.get("shape"):
+                continue
+            hit = dict(e)
+            hit["via"] = "subject"
+            return hit
         return None
 
     def _intent_correction(self, text):
@@ -6221,14 +6248,27 @@ class ToolCtl:
         named = self._tool_named(m.group(1))
         if named is None:
             return None
-        ask = (getattr(self, "_last_question", None) or "").strip()
+        ask = (getattr(self, "_last_ask", None)
+               or getattr(self, "_last_question", None) or "").strip()
         if not ask:
             return {"status": "abstain", "reason": "no_tool",
                     "advice": ("a correction needs the question it corrects - "
                                "ask something first, then say which tool it "
                                "belonged to")}
         was = getattr(self, "_last_tool", None)
+        # what the question was about and what shape it asked for, so the
+        # lesson covers the topic and not only this sentence. The subject is
+        # read against the tool the owner pointed at, because the word that
+        # made the routing go wrong is usually one that tool never declared.
+        spec = self.tools.get(named) or {}
+        subject = (qualifier_word(ask)
+                   or subject_word(ask, _vocabulary(spec)))
+        plan = aggregate_plan(ask, spec)
+        shape = plan.get("kind") if isinstance(plan, dict) else None
+        if shape == "unsupported":
+            shape = None
         rec = {"kind": "intent", "phrase": ask, "tool": named, "was": was,
+               "subject": subject, "shape": shape,
                "created": _now_iso(), "source": "owner"}
         kept = [e for e in self._corrections_get()
                 if not (e.get("kind") == "intent"
@@ -6457,9 +6497,17 @@ class ToolCtl:
         cor = self._corrected_tool(text)
         if cor is not None and isinstance(r, dict) and not r.get("correction"):
             r["corrected_tool"] = {"from": cor.get("was"),
-                                   "to": cor.get("tool")}
-            said = ("answering from the %s tool, as you corrected"
-                    % cor.get("tool"))
+                                   "to": cor.get("tool"),
+                                   "via": cor.get("via") or "asked"}
+            if cor.get("via") == "subject":
+                # a different sentence than the one corrected, so the answer
+                # says which lesson it is going by instead of claiming to have
+                # been told this exact thing
+                said = ("going by your correction about %s"
+                        % cor.get("subject"))
+            else:
+                said = ("answering from the %s tool, as you corrected"
+                        % cor.get("tool"))
             r["note"] = said if not r.get("note") else \
                 "%s; %s" % (r["note"], said)
         return r
@@ -6719,6 +6767,10 @@ class ToolCtl:
                     # that abstained still names its tool, and that is exactly
                     # the answer a correction is arguing with.
                     self._last_tool = r.get("tool")
+                # what was answered this turn, whatever shape it had: a
+                # correction is about the ask that was answered, and a request
+                # like "bread total" is an ask
+                self._last_ask = (text or "").strip() or None
                 # a received file whose words matched nothing else: the
                 # honest ack - it is filed to inbox and searchable, the
                 # save hint rides along
