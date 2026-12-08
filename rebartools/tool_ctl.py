@@ -7831,6 +7831,18 @@ class ToolCtl:
             return out
 
         fields["_day_part"] = self.day_part(ident_text)
+        if action == "query":
+            # a question this tool cannot answer is refused before the filter
+            # runs. "how much honey by hive" names a field the tool does not
+            # declare, and its words also look like a subject to match, so
+            # filtering first reported "no such record", which hid the real
+            # problem behind a wrong one. The plan's refusal names the fields
+            # that would work, and it is the same verdict the query would have
+            # reached had the filter happened to match something.
+            early = aggregate_plan(text, self.tools.get(tool) or {})
+            if early is not None and early.get("kind") == "unsupported":
+                return {"status": "abstain", "reason": early["reason"],
+                        "tool": tool, "detail": early["note"]}
         mode, cands, near = self.resolve(tool, fields,
                                           query_mode=(action == "query"))
         if mode == "none":
