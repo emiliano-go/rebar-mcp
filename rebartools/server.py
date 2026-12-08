@@ -18,6 +18,7 @@ tool's shape to use it.
 import argparse
 import json
 import os
+import re
 import sys
 
 from . import tool_ctl
@@ -70,21 +71,31 @@ def mcp_tools(ctrl):
 # These are the same shapes the organ's battery tests, so a structured call
 # lands on a sentence the engine has been measured against. A tool with no
 # template here is not guessed at: it refuses and asks for `text`.
-TEMPLATES = {
-    "expenses": "i spent {amount} on {item}",
-    "shopping": "add {item} to my shopping list",
-    "facts": "remember that my {title} is {value}",
-    "books": "add {title} to my books due {date}",
-    "meetings": "schedule a meeting {who} on {date} at {time}",
-    "contacts": "add contact {person}, birthday {date}",
-    "inventory": "add {number} {item} to inventory",
-    "travel": "add a trip to {place} on {date}",
-    "issues": "add an issue: {title} due {date}",
-    "jobs": "log a job: {title}",
-    "messages": "add a message: {text}",
-    "invoices": "create an invoice for {item} {amount}",
-    "subscriptions": "add a subscription: {item} {amount}",
-    "meds": "i took my {item} at {time}",
+# The lead is the sentence's skeleton: every placeholder in it is required, and
+# a missing one is a refusal. The tail is detail - appended only when the caller
+# actually supplied that field, so a partial call still renders.
+PHRASING = {
+    "meetings": ("schedule a meeting with {who}",
+                 {"date": "on {v}", "time": "at {v}", "location": "in {v}"}),
+    "expenses": ("i spent {amount} on {item}", {"date": "on {v}"}),
+    "shopping": ("add {item} to my shopping list", {}),
+    "contacts": ("add contact {title}",
+                 {"birthday": "birthday {v}", "city": "in {v}"}),
+    "issues": ("add an issue: {title}",
+               {"assignee": "assign to {v}", "due": "due {v}"}),
+    "invoices": ("create an invoice for {title}",
+                 {"amount": "amount {v}", "due": "due {v}"}),
+    "crm": ("add a deal: {title}",
+            {"contact": "with {v}", "value": "worth {v}"}),
+    "inventory": ("add {qty} {item} to inventory", {"location": "in {v}"}),
+    "books": ("add {title} to my books", {"due": "due {v}"}),
+    "meds": ("i took my {title}", {"time": "at {v}"}),
+    "subscriptions": ("add a subscription: {title}",
+                      {"amount": "{v} a month", "renewal": "renewing {v}"}),
+    "travel": ("add a trip to {city}", {"title": "for {v}", "date": "on {v}"}),
+    "jobs": ("log a job: {title}", {"applied": "applied {v}"}),
+    "messages": ("add a message: {title}", {"recipient": "to {v}"}),
+    "facts": ("remember that my {title} is {value}", {}),
 }
 
 
@@ -101,24 +112,28 @@ def _sentence(spec, action, args):
     if action == "query":
         return "what is in my %s" % spec["name"].replace("_", " ")
     name = spec["name"]
-    tpl = TEMPLATES.get(name)
-    if tpl is None:
+    phrasing = PHRASING.get(name)
+    if phrasing is None:
         raise ValueError("%s has no phrasing here yet; pass `text` with the "
                          "request in your own words, which is what the engine "
                          "validates anyway" % name)
+    lead, tail = phrasing
     fields = spec.get("fields") or {}
     slots = {}
     for field, typ in fields.items():
         if field in args and args[field] not in (None, ""):
             slots[field] = args[field]
-    # the two-word people phrasing the engine expects
-    slots.setdefault("who", ("with %s" % slots["person"]) if "person" in slots
-                     else "")
     try:
-        return " ".join(tpl.format(**slots).split())
+        text = lead.format(**slots)
     except KeyError as e:
         raise ValueError("%s needs %s for a %s; say it in words with `text` "
                          "instead" % (name, e, action))
+    used = set(re.findall(r"{(\w+)}", lead))
+    parts = [text]
+    for field, clause in tail.items():
+        if field in slots and field not in used:
+            parts.append(clause.format(v=slots[field]))
+    return " ".join(" ".join(parts).split())
 
 
 def call(ctrl, name, args):

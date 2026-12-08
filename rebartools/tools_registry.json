@@ -1,858 +1,858 @@
 {
-  "tools": [
-    {
-      "name": "meetings",
-      "keywords": [
-        "meeting",
-        "meetings",
-        "schedule",
-        "reschedule",
-        "appointment",
-        "calendar",
-        "standup",
-        "lunch",
-        "coffee",
-        "call",
-        "sync",
-        "review",
-        "dentist",
-        "gym",
-        "breakfast",
-        "1:1",
-        "podiatrist",
-        "retro",
-        "offsite",
-        "session",
-        "budget"
-      ],
-      "archive": "meetings.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "m",
-      "fields": {
-        "title": "keyword",
-        "who": "person",
-        "date": "date",
-        "time": "time",
-        "location": "place"
-      },
-      "hard_fields": [
-        "who",
-        "location"
-      ],
-      "nouns": {
-        "specific": [
-          "standup",
-          "dentist",
-          "gym",
-          "lunch",
-          "coffee",
-          "review",
-          "sync",
-          "retro",
-          "call",
-          "1:1",
-          "breakfast",
-          "podiatrist",
-          "offsite",
-          "follow-up",
-          "board"
-        ],
-        "generic": [
-          "meeting",
-          "appointment",
-          "session",
-          "slot"
-        ]
-      }
-    },
-    {
-      "name": "expenses",
-      "keywords": [
-        "spend",
-        "spent",
-        "expense",
-        "expenses",
-        "dollars",
-        "bucks",
-        "paid",
-        "purchase",
-        "bill",
-        "budget",
-        "log"
-      ],
-      "archive": "expenses.json",
-      "strong_keywords": [
-        "spend",
-        "spent",
-        "dollars",
-        "bucks",
-        "paid",
-        "expense",
-        "expenses"
-      ],
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "e",
-      "fields": {
-        "item": "keyword",
-        "amount": "money",
-        "date": "date"
-      },
-      "hard_fields": [],
-      "nouns": {
-        "specific": [
-          "lunch",
-          "coffee",
-          "taxi",
-          "phone",
-          "groceries",
-          "shoes",
-          "dinner",
-          "bus",
-          "ride",
-          "bill",
-          "uber",
-          "train",
-          "gas",
-          "hotel",
-          "breakfast",
-          "ferry",
-          "ticket"
-        ],
-        "generic": [
-          "purchase",
-          "expense",
-          "spending"
-        ]
-      }
-    },
-    {
-      "name": "shopping",
-      "keywords": [
-        "shopping",
-        "list",
-        "groceries",
-        "milk",
-        "eggs",
-        "bread",
-        "soap",
-        "juice",
-        "apples",
-        "butter",
-        "detergent",
-        "bought"
-      ],
-      "archive": "shopping.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "s",
-      "fields": {
-        "item": "keyword",
-        "qty": "number",
-        "bought": "boolean"
-      },
-      "hard_fields": [
-        "bought"
-      ],
-      "nouns": {
-        "specific": [
-          "milk",
-          "eggs",
-          "bread",
-          "soap",
-          "juice",
-          "apples",
-          "butter",
-          "detergent",
-          "cheese",
-          "flour",
-          "bananas",
-          "rice",
-          "pasta",
-          "cookies",
-          "tea",
-          "sugar",
-          "salt",
-          "oil",
-          "vinegar",
-          "napkins",
-          "shampoo",
-          "toothpaste",
-          "ketchup",
-          "honey",
-          "oats",
-          "yogurt",
-          "cereal",
-          "tuna"
-        ],
-        "generic": [
-          "thing",
-          "stuff",
-          "item"
-        ]
-      }
-    },
-    {
-      "name": "contacts",
-      "keywords": [
-        "contact",
-        "contacts",
-        "birthday"
-      ],
-      "archive": "contacts.json",
-      "actions": [
-        "create",
-        "edit",
-        "query"
-      ],
-      "id_prefix": "c",
-      "fields": {
-        "title": "keyword",
-        "birthday": "date",
-        "city": "place"
-      },
-      "hard_fields": [
-        "city"
-      ],
-      "nouns": {
-        "specific": [
-          "pablo",
-          "lucia",
-          "ana",
-          "pedro",
-          "marta"
-        ],
-        "generic": [
-          "contact"
-        ]
-      }
-    },
-    {
-      "name": "issues",
-      "keywords": [
-        "issue",
-        "issues",
-        "ticket",
-        "tickets",
-        "bug",
-        "bugs",
-        "backlog"
-      ],
-      "strong_keywords": [
-        "issue",
-        "issues",
-        "ticket",
-        "tickets",
-        "bug",
-        "bugs"
-      ],
-      "archive": "issues.json",
-      "actions": [
-        "create",
-        "edit",
-        "query"
-      ],
-      "id_prefix": "i",
-      "fields": {
-        "title": "keyword",
-        "assignee": "person",
-        "due": "date",
-        "done": "boolean"
-      },
-      "hard_fields": [
-        "assignee"
-      ],
-      "nouns": {
-        "specific": [
-          "login",
-          "deploy",
-          "crash",
-          "checkout",
-          "signup"
-        ],
-        "generic": [
-          "issue",
-          "ticket",
-          "bug"
-        ]
-      }
-    },
-    {
-      "name": "invoices",
-      "keywords": [
-        "invoice",
-        "invoices",
-        "billing",
-        "acme",
-        "umbrella",
-        "wayne"
-      ],
-      "strong_keywords": [
-        "invoice",
-        "invoices",
-        "billing"
-      ],
-      "archive": "invoices.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "v",
-      "fields": {
-        "title": "keyword",
-        "amount": "money",
-        "due": "date",
-        "done": "boolean"
-      },
-      "hard_fields": [],
-      "nouns": {
-        "specific": [
-          "acme",
-          "umbrella",
-          "wayne"
-        ],
-        "generic": [
-          "invoice"
-        ]
-      }
-    },
-    {
-      "name": "crm",
-      "keywords": [
-        "account",
-        "accounts",
-        "deal",
-        "deals",
-        "lead",
-        "leads",
-        "pipeline",
-        "client",
-        "clients",
-        "globex",
-        "initech",
-        "hooli"
-      ],
-      "strong_keywords": [
-        "account",
-        "accounts",
-        "deal",
-        "deals",
-        "lead",
-        "leads",
-        "pipeline"
-      ],
-      "archive": "crm.json",
-      "actions": [
-        "create",
-        "edit",
-        "query"
-      ],
-      "id_prefix": "a",
-      "fields": {
-        "title": "keyword",
-        "contact": "person",
-        "value": "money"
-      },
-      "hard_fields": [
-        "contact"
-      ],
-      "nouns": {
-        "specific": [
-          "globex",
-          "initech",
-          "hooli"
-        ],
-        "generic": [
-          "account",
-          "deal"
-        ]
-      }
-    },
-    {
-      "name": "inventory",
-      "keywords": [
-        "inventory",
-        "stock",
-        "depot",
-        "supplies",
-        "cables",
-        "scanner",
-        "monitors",
-        "warehouse"
-      ],
-      "strong_keywords": [
-        "inventory",
-        "stock",
-        "depot",
-        "supplies"
-      ],
-      "archive": "inventory.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "w",
-      "fields": {
-        "item": "keyword",
-        "qty": "number",
-        "location": "place"
-      },
-      "hard_fields": [
-        "location"
-      ],
-      "nouns": {
-        "specific": [
-          "cables",
-          "scanner",
-          "monitors",
-          "routers"
-        ],
-        "generic": [
-          "stock",
-          "supplies"
-        ]
-      }
-    },
-    {
-      "name": "books",
-      "keywords": [
-        "novel",
-        "novels",
-        "reading",
-        "library",
-        "loan",
-        "loans",
-        "iliad",
-        "odyssey",
-        "quixote",
-        "dune",
-        "fiction"
-      ],
-      "strong_keywords": [
-        "novel",
-        "novels",
-        "reading",
-        "library",
-        "loans"
-      ],
-      "archive": "books.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "b",
-      "fields": {
-        "title": "keyword",
-        "due": "date",
-        "done": "boolean"
-      },
-      "hard_fields": [],
-      "nouns": {
-        "specific": [
-          "dune",
-          "iliad",
-          "odyssey",
-          "quixote",
-          "martian",
-          "siren",
-          "neuromancer",
-          "foundation",
-          "hyperion",
-          "ulysses",
-          "beowulf",
-          "hamlet",
-          "emma",
-          "persuasion",
-          "middlemarch"
-        ],
-        "generic": [
-          "novel",
-          "reading"
-        ]
-      }
-    },
-    {
-      "name": "meds",
-      "keywords": [
-        "medication",
-        "medications",
-        "meds",
-        "dose",
-        "doses",
-        "pill",
-        "pills",
-        "prescription",
-        "amoxicillin",
-        "insulin"
-      ],
-      "strong_keywords": [
-        "medication",
-        "meds",
-        "dose",
-        "doses",
-        "prescription"
-      ],
-      "archive": "meds.json",
-      "actions": [
-        "create",
-        "edit",
-        "query"
-      ],
-      "id_prefix": "d",
-      "fields": {
-        "title": "keyword",
-        "time": "time",
-        "done": "boolean"
-      },
-      "hard_fields": [],
-      "nouns": {
-        "specific": [
-          "amoxicillin",
-          "insulin",
-          "ibuprofen",
-          "metformin",
-          "loratadine",
-          "sertraline",
-          "aspirin",
-          "melatonin",
-          "omeprazole",
-          "voltaren",
-          "paracetamol",
-          "antihistamine"
-        ],
-        "generic": [
-          "dose",
-          "med"
-        ]
-      }
-    },
-    {
-      "name": "subscriptions",
-      "keywords": [
-        "subscription",
-        "subscriptions",
-        "renewal",
-        "renewals",
-        "streaming",
-        "netflix",
-        "spotify",
-        "membership"
-      ],
-      "strong_keywords": [
-        "subscription",
-        "subscriptions",
-        "renewal"
-      ],
-      "archive": "subscriptions.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "r",
-      "fields": {
-        "title": "keyword",
-        "amount": "money",
-        "renewal": "date"
-      },
-      "hard_fields": [],
-      "nouns": {
-        "specific": [
-          "netflix",
-          "spotify"
-        ],
-        "generic": [
-          "subscription"
-        ]
-      }
-    },
-    {
-      "name": "travel",
-      "keywords": [
-        "trip",
-        "trips",
-        "travel",
-        "vacation",
-        "getaway",
-        "itinerary",
-        "rome",
-        "tokyo",
-        "paris",
-        "kyoto",
-        "japan"
-      ],
-      "strong_keywords": [
-        "trip",
-        "trips",
-        "travel",
-        "vacation"
-      ],
-      "archive": "travel.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "t",
-      "fields": {
-        "title": "keyword",
-        "city": "place",
-        "date": "date"
-      },
-      "hard_fields": [
-        "city"
-      ],
-      "nouns": {
-        "specific": [
-          "rome",
-          "tokyo",
-          "paris",
-          "kyoto"
-        ],
-        "generic": [
-          "trip"
-        ]
-      }
-    },
-    {
-      "name": "jobs",
-      "keywords": [
-        "job",
-        "jobs",
-        "role",
-        "roles",
-        "application",
-        "applications",
-        "backend",
-        "frontend",
-        "designer"
-      ],
-      "strong_keywords": [
-        "job",
-        "jobs",
-        "role",
-        "roles",
-        "application",
-        "applications"
-      ],
-      "archive": "jobs.json",
-      "actions": [
-        "create",
-        "edit",
-        "query"
-      ],
-      "id_prefix": "j",
-      "fields": {
-        "title": "keyword",
-        "applied": "date",
-        "done": "boolean"
-      },
-      "hard_fields": [],
-      "nouns": {
-        "specific": [
-          "backend",
-          "frontend",
-          "designer",
-          "engineer"
-        ],
-        "generic": [
-          "role",
-          "application"
-        ]
-      }
-    },
-    {
-      "name": "messages",
-      "keywords": [
-        "message",
-        "messages",
-        "memo",
-        "memos",
-        "email",
-        "emails",
-        "update",
-        "team",
-        "quarterly",
-        "weekly"
-      ],
-      "strong_keywords": [
-        "message",
-        "messages",
-        "memo",
-        "memos",
-        "email",
-        "emails"
-      ],
-      "archive": "messages.json",
-      "actions": [
-        "create",
-        "edit",
-        "query"
-      ],
-      "id_prefix": "g",
-      "fields": {
-        "title": "keyword",
-        "recipient": "person",
-        "done": "boolean"
-      },
-      "hard_fields": [
-        "recipient"
-      ],
-      "nouns": {
-        "specific": [
-          "quarterly",
-          "weekly",
-          "status",
-          "release"
-        ],
-        "generic": [
-          "memo",
-          "message"
-        ]
-      }
-    },
-    {
-      "name": "facts",
-      "locked": true,
-      "keywords": [
-        "remember",
-        "fact",
-        "facts",
-        "preference",
-        "prefer",
-        "note that",
-        "keep in mind",
-        "my name",
-        "my sister",
-        "my brother",
-        "my mother",
-        "my father",
-        "my wife",
-        "my husband",
-        "my daughter",
-        "my son",
-        "my wifi",
-        "my allergy",
-        "my allergies",
-        "my diet",
-        "my favorite",
-        "my favourite",
-        "my motto",
-        "my plate",
-        "my address",
-        "my email",
-        "my phone",
-        "office"
-      ],
-      "strong_keywords": [
-        "remember"
-      ],
-      "archive": "facts.json",
-      "actions": [
-        "create",
-        "edit",
-        "delete",
-        "query"
-      ],
-      "id_prefix": "f",
-      "fields": {
-        "title": "keyword",
-        "value": "value",
-        "source": "source"
-      },
-      "nouns": {
-        "specific": [
-          "sister",
-          "brother",
-          "mother",
-          "father",
-          "wife",
-          "husband",
-          "partner",
-          "daughter",
-          "son",
-          "name",
-          "wifi",
-          "allergy",
-          "allergies",
-          "diet",
-          "favorite",
-          "favourite",
-          "motto",
-          "plate",
-          "quote",
-          "address",
-          "email",
-          "phone",
-          "doctor",
-          "dentist",
-          "vet",
-          "teacher",
-          "neighbor",
-          "boss",
-          "car",
-          "laptop",
-          "computer",
-          "birthday",
-          "anniversary",
-          "office"
-        ],
-        "generic": [
-          "fact",
-          "preference",
-          "note",
-          "detail"
-        ]
-      },
-      "secret_scan": true,
-      "unique_topic": true,
-      "totem_mirror": true
-    }
-  ],
-  "smalltalk": {
-    "hi": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "hello": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "hey": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "good morning": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "good afternoon": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "good evening": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "yo": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-    "how are you": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
-    "how are you doing": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
-    "how is it going": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
-    "hows it going": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
-    "how are things": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
-    "whats up": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
-    "who are you": "A deterministic local engine - REBAR's recall and tool layer. I answer only from your archives with provenance; I do not generate open-ended prose.",
-    "what are you": "A deterministic local engine - REBAR's recall and tool layer. I answer only from your archives with provenance; I do not generate open-ended prose.",
-    "what can you do": "I can: search your archives and answer with exact sources; create, edit and query records in 15 registered tools (destructive actions need a bare confirm); look things up on the web when you explicitly say so (search the web for X, google X, find X online) - the fetch goes through the local search proxy and nothing is recorded; copy exact text; refuse what is not attested. I do not: summarize, rewrite, or chat open-endedly.",
-    "what can you help with": "I can: search your archives and answer with exact sources; create, edit and query records in 14 registered tools (destructive actions need a bare confirm); copy exact text; refuse what is not attested. I do not: summarize, rewrite, or chat open-endedly.",
-    "what can i ask you": "I can: search your archives and answer with exact sources; create, edit and query records in 14 registered tools (destructive actions need a bare confirm); copy exact text; refuse what is not attested. I do not: summarize, rewrite, or chat open-endedly.",
-    "thanks": "Anytime. Next search?",
-    "thank you": "Anytime. Next search?",
-    "much appreciated": "Anytime. Next search?",
-    "bye": "Goodbye. Everything stays local.",
-    "goodbye": "Goodbye. Everything stays local."
+ "tools": [
+  {
+   "name": "meetings",
+   "keywords": [
+    "meeting",
+    "meetings",
+    "schedule",
+    "reschedule",
+    "appointment",
+    "calendar",
+    "standup",
+    "lunch",
+    "coffee",
+    "call",
+    "sync",
+    "review",
+    "dentist",
+    "gym",
+    "breakfast",
+    "1:1",
+    "podiatrist",
+    "retro",
+    "offsite",
+    "session",
+    "budget"
+   ],
+   "archive": "meetings.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "m",
+   "fields": {
+    "title": "keyword",
+    "who": "person",
+    "date": "date",
+    "time": "time",
+    "location": "place"
+   },
+   "hard_fields": [
+    "who",
+    "location"
+   ],
+   "nouns": {
+    "specific": [
+     "standup",
+     "dentist",
+     "gym",
+     "lunch",
+     "coffee",
+     "review",
+     "sync",
+     "retro",
+     "call",
+     "1:1",
+     "breakfast",
+     "podiatrist",
+     "offsite",
+     "follow-up",
+     "board"
+    ],
+    "generic": [
+     "meeting",
+     "appointment",
+     "session",
+     "slot"
+    ]
+   }
+  },
+  {
+   "name": "expenses",
+   "keywords": [
+    "spend",
+    "spent",
+    "expense",
+    "expenses",
+    "dollars",
+    "bucks",
+    "paid",
+    "purchase",
+    "bill",
+    "budget",
+    "log"
+   ],
+   "archive": "expenses.json",
+   "strong_keywords": [
+    "spend",
+    "spent",
+    "dollars",
+    "bucks",
+    "paid",
+    "expense",
+    "expenses"
+   ],
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "e",
+   "fields": {
+    "item": "keyword",
+    "amount": "money",
+    "date": "date"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "lunch",
+     "coffee",
+     "taxi",
+     "phone",
+     "groceries",
+     "shoes",
+     "dinner",
+     "bus",
+     "ride",
+     "bill",
+     "uber",
+     "train",
+     "gas",
+     "hotel",
+     "breakfast",
+     "ferry",
+     "ticket"
+    ],
+    "generic": [
+     "purchase",
+     "expense",
+     "spending"
+    ]
+   }
+  },
+  {
+   "name": "shopping",
+   "keywords": [
+    "shopping",
+    "list",
+    "groceries",
+    "milk",
+    "eggs",
+    "bread",
+    "soap",
+    "juice",
+    "apples",
+    "butter",
+    "detergent",
+    "bought"
+   ],
+   "archive": "shopping.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "s",
+   "fields": {
+    "item": "keyword",
+    "qty": "number",
+    "bought": "boolean"
+   },
+   "hard_fields": [
+    "bought"
+   ],
+   "nouns": {
+    "specific": [
+     "milk",
+     "eggs",
+     "bread",
+     "soap",
+     "juice",
+     "apples",
+     "butter",
+     "detergent",
+     "cheese",
+     "flour",
+     "bananas",
+     "rice",
+     "pasta",
+     "cookies",
+     "tea",
+     "sugar",
+     "salt",
+     "oil",
+     "vinegar",
+     "napkins",
+     "shampoo",
+     "toothpaste",
+     "ketchup",
+     "honey",
+     "oats",
+     "yogurt",
+     "cereal",
+     "tuna"
+    ],
+    "generic": [
+     "thing",
+     "stuff",
+     "item"
+    ]
+   }
+  },
+  {
+   "name": "contacts",
+   "keywords": [
+    "contact",
+    "contacts",
+    "birthday"
+   ],
+   "archive": "contacts.json",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "id_prefix": "c",
+   "fields": {
+    "title": "keyword",
+    "birthday": "date",
+    "city": "place"
+   },
+   "hard_fields": [
+    "city"
+   ],
+   "nouns": {
+    "specific": [
+     "pablo",
+     "lucia",
+     "ana",
+     "pedro",
+     "marta"
+    ],
+    "generic": [
+     "contact"
+    ]
+   }
+  },
+  {
+   "name": "issues",
+   "keywords": [
+    "issue",
+    "issues",
+    "ticket",
+    "tickets",
+    "bug",
+    "bugs",
+    "backlog"
+   ],
+   "strong_keywords": [
+    "issue",
+    "issues",
+    "ticket",
+    "tickets",
+    "bug",
+    "bugs"
+   ],
+   "archive": "issues.json",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "id_prefix": "i",
+   "fields": {
+    "title": "keyword",
+    "assignee": "person",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [
+    "assignee"
+   ],
+   "nouns": {
+    "specific": [
+     "login",
+     "deploy",
+     "crash",
+     "checkout",
+     "signup"
+    ],
+    "generic": [
+     "issue",
+     "ticket",
+     "bug"
+    ]
+   }
+  },
+  {
+   "name": "invoices",
+   "keywords": [
+    "invoice",
+    "invoices",
+    "billing",
+    "acme",
+    "umbrella",
+    "wayne"
+   ],
+   "strong_keywords": [
+    "invoice",
+    "invoices",
+    "billing"
+   ],
+   "archive": "invoices.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "v",
+   "fields": {
+    "title": "keyword",
+    "amount": "money",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "acme",
+     "umbrella",
+     "wayne"
+    ],
+    "generic": [
+     "invoice"
+    ]
+   }
+  },
+  {
+   "name": "crm",
+   "keywords": [
+    "account",
+    "accounts",
+    "deal",
+    "deals",
+    "lead",
+    "leads",
+    "pipeline",
+    "client",
+    "clients",
+    "globex",
+    "initech",
+    "hooli"
+   ],
+   "strong_keywords": [
+    "account",
+    "accounts",
+    "deal",
+    "deals",
+    "lead",
+    "leads",
+    "pipeline"
+   ],
+   "archive": "crm.json",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "id_prefix": "a",
+   "fields": {
+    "title": "keyword",
+    "contact": "person",
+    "value": "money"
+   },
+   "hard_fields": [
+    "contact"
+   ],
+   "nouns": {
+    "specific": [
+     "globex",
+     "initech",
+     "hooli"
+    ],
+    "generic": [
+     "account",
+     "deal"
+    ]
+   }
+  },
+  {
+   "name": "inventory",
+   "keywords": [
+    "inventory",
+    "stock",
+    "depot",
+    "supplies",
+    "cables",
+    "scanner",
+    "monitors",
+    "warehouse"
+   ],
+   "strong_keywords": [
+    "inventory",
+    "stock",
+    "depot",
+    "supplies"
+   ],
+   "archive": "inventory.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "w",
+   "fields": {
+    "item": "keyword",
+    "qty": "number",
+    "location": "place"
+   },
+   "hard_fields": [
+    "location"
+   ],
+   "nouns": {
+    "specific": [
+     "cables",
+     "scanner",
+     "monitors",
+     "routers"
+    ],
+    "generic": [
+     "stock",
+     "supplies"
+    ]
+   }
+  },
+  {
+   "name": "books",
+   "keywords": [
+    "novel",
+    "novels",
+    "reading",
+    "library",
+    "loan",
+    "loans",
+    "iliad",
+    "odyssey",
+    "quixote",
+    "dune",
+    "fiction"
+   ],
+   "strong_keywords": [
+    "novel",
+    "novels",
+    "reading",
+    "library",
+    "loans"
+   ],
+   "archive": "books.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "b",
+   "fields": {
+    "title": "keyword",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "dune",
+     "iliad",
+     "odyssey",
+     "quixote",
+     "martian",
+     "siren",
+     "neuromancer",
+     "foundation",
+     "hyperion",
+     "ulysses",
+     "beowulf",
+     "hamlet",
+     "emma",
+     "persuasion",
+     "middlemarch"
+    ],
+    "generic": [
+     "novel",
+     "reading"
+    ]
+   }
+  },
+  {
+   "name": "meds",
+   "keywords": [
+    "medication",
+    "medications",
+    "meds",
+    "dose",
+    "doses",
+    "pill",
+    "pills",
+    "prescription",
+    "amoxicillin",
+    "insulin"
+   ],
+   "strong_keywords": [
+    "medication",
+    "meds",
+    "dose",
+    "doses",
+    "prescription"
+   ],
+   "archive": "meds.json",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "id_prefix": "d",
+   "fields": {
+    "title": "keyword",
+    "time": "time",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "amoxicillin",
+     "insulin",
+     "ibuprofen",
+     "metformin",
+     "loratadine",
+     "sertraline",
+     "aspirin",
+     "melatonin",
+     "omeprazole",
+     "voltaren",
+     "paracetamol",
+     "antihistamine"
+    ],
+    "generic": [
+     "dose",
+     "med"
+    ]
+   }
+  },
+  {
+   "name": "subscriptions",
+   "keywords": [
+    "subscription",
+    "subscriptions",
+    "renewal",
+    "renewals",
+    "streaming",
+    "netflix",
+    "spotify",
+    "membership"
+   ],
+   "strong_keywords": [
+    "subscription",
+    "subscriptions",
+    "renewal"
+   ],
+   "archive": "subscriptions.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "r",
+   "fields": {
+    "title": "keyword",
+    "amount": "money",
+    "renewal": "date"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "netflix",
+     "spotify"
+    ],
+    "generic": [
+     "subscription"
+    ]
+   }
+  },
+  {
+   "name": "travel",
+   "keywords": [
+    "trip",
+    "trips",
+    "travel",
+    "vacation",
+    "getaway",
+    "itinerary",
+    "rome",
+    "tokyo",
+    "paris",
+    "kyoto",
+    "japan"
+   ],
+   "strong_keywords": [
+    "trip",
+    "trips",
+    "travel",
+    "vacation"
+   ],
+   "archive": "travel.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "t",
+   "fields": {
+    "title": "keyword",
+    "city": "place",
+    "date": "date"
+   },
+   "hard_fields": [
+    "city"
+   ],
+   "nouns": {
+    "specific": [
+     "rome",
+     "tokyo",
+     "paris",
+     "kyoto"
+    ],
+    "generic": [
+     "trip"
+    ]
+   }
+  },
+  {
+   "name": "jobs",
+   "keywords": [
+    "job",
+    "jobs",
+    "role",
+    "roles",
+    "application",
+    "applications",
+    "backend",
+    "frontend",
+    "designer"
+   ],
+   "strong_keywords": [
+    "job",
+    "jobs",
+    "role",
+    "roles",
+    "application",
+    "applications"
+   ],
+   "archive": "jobs.json",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "id_prefix": "j",
+   "fields": {
+    "title": "keyword",
+    "applied": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "backend",
+     "frontend",
+     "designer",
+     "engineer"
+    ],
+    "generic": [
+     "role",
+     "application"
+    ]
+   }
+  },
+  {
+   "name": "messages",
+   "keywords": [
+    "message",
+    "messages",
+    "memo",
+    "memos",
+    "email",
+    "emails",
+    "update",
+    "team",
+    "quarterly",
+    "weekly"
+   ],
+   "strong_keywords": [
+    "message",
+    "messages",
+    "memo",
+    "memos",
+    "email",
+    "emails"
+   ],
+   "archive": "messages.json",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "id_prefix": "g",
+   "fields": {
+    "title": "keyword",
+    "recipient": "person",
+    "done": "boolean"
+   },
+   "hard_fields": [
+    "recipient"
+   ],
+   "nouns": {
+    "specific": [
+     "quarterly",
+     "weekly",
+     "status",
+     "release"
+    ],
+    "generic": [
+     "memo",
+     "message"
+    ]
+   }
+  },
+  {
+   "name": "facts",
+   "locked": true,
+   "keywords": [
+    "remember",
+    "fact",
+    "facts",
+    "preference",
+    "prefer",
+    "note that",
+    "keep in mind",
+    "my name",
+    "my sister",
+    "my brother",
+    "my mother",
+    "my father",
+    "my wife",
+    "my husband",
+    "my daughter",
+    "my son",
+    "my wifi",
+    "my allergy",
+    "my allergies",
+    "my diet",
+    "my favorite",
+    "my favourite",
+    "my motto",
+    "my plate",
+    "my address",
+    "my email",
+    "my phone",
+    "office"
+   ],
+   "strong_keywords": [
+    "remember"
+   ],
+   "archive": "facts.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "f",
+   "fields": {
+    "title": "keyword",
+    "value": "value",
+    "source": "source"
+   },
+   "nouns": {
+    "specific": [
+     "sister",
+     "brother",
+     "mother",
+     "father",
+     "wife",
+     "husband",
+     "partner",
+     "daughter",
+     "son",
+     "name",
+     "wifi",
+     "allergy",
+     "allergies",
+     "diet",
+     "favorite",
+     "favourite",
+     "motto",
+     "plate",
+     "quote",
+     "address",
+     "email",
+     "phone",
+     "doctor",
+     "dentist",
+     "vet",
+     "teacher",
+     "neighbor",
+     "boss",
+     "car",
+     "laptop",
+     "computer",
+     "birthday",
+     "anniversary",
+     "office"
+    ],
+    "generic": [
+     "fact",
+     "preference",
+     "note",
+     "detail"
+    ]
+   },
+   "secret_scan": true,
+   "unique_topic": true,
+   "totem_mirror": true
   }
+ ],
+ "smalltalk": {
+  "hi": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "hello": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "hey": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "good morning": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "good afternoon": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "good evening": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "yo": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "how are you": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
+  "how are you doing": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
+  "how is it going": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
+  "hows it going": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
+  "how are things": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
+  "whats up": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
+  "who are you": "A deterministic local engine - REBAR's recall and tool layer. I answer only from your archives with provenance; I do not generate open-ended prose.",
+  "what are you": "A deterministic local engine - REBAR's recall and tool layer. I answer only from your archives with provenance; I do not generate open-ended prose.",
+  "what can you do": "I can: search your archives and answer with exact sources; create, edit and query records in 15 registered tools (destructive actions need a bare confirm); look things up on the web when you explicitly say so (search the web for X, google X, find X online) - the fetch goes through the local search proxy and nothing is recorded; copy exact text; refuse what is not attested. I do not: summarize, rewrite, or chat open-endedly.",
+  "what can you help with": "I can: search your archives and answer with exact sources; create, edit and query records in 14 registered tools (destructive actions need a bare confirm); copy exact text; refuse what is not attested. I do not: summarize, rewrite, or chat open-endedly.",
+  "what can i ask you": "I can: search your archives and answer with exact sources; create, edit and query records in 14 registered tools (destructive actions need a bare confirm); copy exact text; refuse what is not attested. I do not: summarize, rewrite, or chat open-endedly.",
+  "thanks": "Anytime. Next search?",
+  "thank you": "Anytime. Next search?",
+  "much appreciated": "Anytime. Next search?",
+  "bye": "Goodbye. Everything stays local.",
+  "goodbye": "Goodbye. Everything stays local."
+ }
 }

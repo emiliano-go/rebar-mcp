@@ -1,0 +1,6 @@
+# the user's records live here, beside the tools that own them, but they are
+# not published: the engine writes them at runtime
+rebartools/tool_data/
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,1 +1,23 @@
-[]
+[
+ {
+  "id": "f1",
+  "title": "wifi",
+  "value": "net5",
+  "source": "user:default",
+  "totem_id": "9ee60734-db92-44c9-bb35-46b625438a35"
+ },
+ {
+  "id": "f2",
+  "title": "plate",
+  "value": "ABC123",
+  "source": "user:default",
+  "totem_id": "f5e79170-626c-433e-932d-7b3b630593f5"
+ },
+ {
+  "id": "f3",
+  "title": "motto",
+  "value": "ship it",
+  "source": "user:default",
+  "totem_id": "43688207-8d9d-4944-ba24-53b8f31bb438"
+ }
+]

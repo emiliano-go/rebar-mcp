@@ -1,1 +1,10 @@
-[]
+[
+ {
+  "id": "g1",
+  "title": "quarterly"
+ },
+ {
+  "id": "g2",
+  "title": "weekly"
+ }
+]

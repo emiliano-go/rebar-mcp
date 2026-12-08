@@ -1,1 +1,15 @@
-[]
+[
+ {
+  "id": "s1",
+  "item": "milk",
+  "bought": true
+ },
+ {
+  "id": "s2",
+  "item": "juice"
+ },
+ {
+  "id": "s3",
+  "item": "eggs"
+ }
+]

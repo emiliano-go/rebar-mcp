@@ -1,1 +1,182 @@
-[]
+[
+ {
+  "id": "e1",
+  "amount": 6.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e2",
+  "amount": 16.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e3",
+  "amount": 26.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e4",
+  "amount": 36.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e5",
+  "amount": 6.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e6",
+  "amount": 16.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e7",
+  "amount": 26.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e8",
+  "amount": 36.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e9",
+  "amount": 6.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e10",
+  "amount": 16.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e11",
+  "amount": 26.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e12",
+  "amount": 36.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e13",
+  "amount": 6.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e14",
+  "amount": 16.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e15",
+  "amount": 26.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e16",
+  "amount": 36.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e17",
+  "amount": 6.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e18",
+  "amount": 16.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e19",
+  "amount": 26.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e20",
+  "amount": 36.0,
+  "item": "coffee"
+ },
+ {
+  "id": "e21",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e22",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e23",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e24",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e25",
+  "amount": 30.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e26",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e27",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e28",
+  "amount": 25,
+  "item": "lunch"
+ },
+ {
+  "id": "e29",
+  "amount": 25,
+  "item": "lunch"
+ },
+ {
+  "id": "e30",
+  "amount": 25,
+  "item": "lunch"
+ },
+ {
+  "id": "e31",
+  "amount": 12.5,
+  "item": "coffee"
+ },
+ {
+  "id": "e32",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e33",
+  "amount": 25.0,
+  "item": "lunch"
+ },
+ {
+  "id": "e34",
+  "amount": 25,
+  "item": "lunch"
+ },
+ {
+  "id": "e35",
+  "amount": 25,
+  "item": "lunch"
+ },
+ {
+  "id": "e36",
+  "amount": 25,
+  "item": "lunch"
+ }
+]

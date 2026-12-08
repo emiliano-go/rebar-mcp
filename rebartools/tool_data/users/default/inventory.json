@@ -1,1 +1,12 @@
-[]
+[
+ {
+  "id": "w1",
+  "qty": 5,
+  "item": "cables"
+ },
+ {
+  "id": "w2",
+  "qty": 2,
+  "item": "monitors"
+ }
+]

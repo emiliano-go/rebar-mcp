@@ -133,11 +133,13 @@ _ORGAN = _organ_path()
 if _ORGAN and _ORGAN not in sys.path:
     sys.path.insert(0, _ORGAN)
 
-REG = os.path.join(HERE, "tools_registry.json")
+from .paths import BUNDLED  # noqa: E402
 # tests, benches and isolated deployments point the engine at another
 # registry with REBAR_REGISTRY_FILE; production leaves the default and
-# every mutation (register/unregister) lands in the shared file
-REG = os.environ.get("REBAR_REGISTRY_FILE") or REG
+# every mutation (register/unregister) lands in the shared file. Reads that
+# want the shipped contract - a seed to copy, a fresh bench registry - name
+# BUNDLED so they keep working when the live path is redirected underneath.
+REG = os.environ.get("REBAR_REGISTRY_FILE") or BUNDLED
 DATA = os.environ.get("REBAR_TOOL_DATA") or os.path.join(HERE, "tool_data")
 
 BASE_DATE = "2026-12-07"  # a Monday; all relative dates resolve against this
@@ -303,7 +305,9 @@ LEARN_LIST_RE = re.compile(
 LEARN_FORGET_RE = re.compile(
     r'^forget (?:the\s+)?alias (?:for\s+)?["\']?(.{2,60}?)["\']?[?.!]*$', re.I)
 LEARN_DECLINE = {"wait", "no", "never mind", "nevermind", "cancel", "stop",
-                 "forget it", "skip", "none", "nothing", "nvm"}
+                 "forget it", "skip", "none", "nothing", "nvm",
+                 "hold on", "hold on a moment", "hold", "hang on",
+                 "later", "not yet", "not now", "wait a moment"}
 
 # Create hardening (args battery, 07/12/26). A create that would store
 # nothing for a field the organ depends on is a fabricated record: an
@@ -427,6 +431,36 @@ def pure_confirm(text):
     a conditional sentence must never act as a blind confirmation."""
     low = re.sub(r"[.!?,;:'\"]+", " ", text.lower())
     return " ".join(low.split()) in PURE_CONFIRM
+
+
+# a decline may carry a hedge ("wait, let me think", "no thanks") but the
+# words after it must say nothing else: a sentence with a real request in it
+# stays a new request, so "no, add milk instead" never swallows the write
+_DECLINE_HEAD = {"wait", "hold", "hang", "stop", "cancel", "forget", "nvm",
+                 "no", "never", "later", "skip"}
+_DECLINE_SOFT = {"let", "me", "think", "about", "it", "a", "moment", "sec",
+                 "second", "please", "thanks", "thank", "you", "for", "now",
+                 "just", "yet", "on", "hold", "hmm", "that", "this", "the",
+                 "one", "not", "mind", "matter"}
+
+
+def pure_decline(text):
+    """Only a bare refusal cancels a pending gate.
+
+    "no, add milk instead" is a new request, not a decline - a sentence with
+    content must never silently swallow the write the user was deciding on.
+    Before this, a bare "no" dropped the pending and then routed "no" as if it
+    were a request, so the user was told nothing and the change was lost.
+    """
+    low = re.sub(r"[.!?,;:'\"]+", " ", text.lower())
+    words = " ".join(low.split()).split()
+    if not words:
+        return False
+    if " ".join(words) in LEARN_DECLINE:
+        return True
+    if words[0] not in _DECLINE_HEAD:
+        return False
+    return all(w in _DECLINE_SOFT for w in words[1:])
 
 # the chat harness sends machine requests through the model surface: a
 # session-title generator and a per-turn time notice. Both are answered
@@ -4240,11 +4274,21 @@ class ToolCtl:
                                 "reply": "learned: %s = %s"
                                          % (rt["from"], rt["to"])}
                     return self._learn_identity(p)
+            # a bare refusal cancels the pending change, and says so. It is
+            # read before the alias ask-back branch, whose answer handling
+            # would otherwise teach "no" as the meaning of a word.
+            if pure_decline(text):
+                lost = dict(self.pending)
+                self.pending = None
+                return {"status": "declined", "tool": lost.get("tool"),
+                        "action": lost.get("action"),
+                        "reply": "dropped - nothing was changed."}
             if self.pending and self.pending.get("action") == "alias_teach" \
                     and not pure_confirm(text):
                 # the ask's answer arrives as a normal message: learn it
                 # and re-run the original request through every gate
                 return self._learn_answer(self.pending, text)
+            lost = dict(self.pending or {})
             self.pending = None
             # a plan command during a pending confirm declines the write and
             # runs in the same turn - cancel must never need two messages
@@ -4255,8 +4299,6 @@ class ToolCtl:
                 # still ANSWERED: dropping the gate and answering beats
                 # replying "declined" to a question the user did ask, which
                 # is how one lost "confirm" turned every follow-up into noise.
-                lost = dict(self.pending or {})
-                self.pending = None
                 out = self.handle(text)
                 if isinstance(out, dict) and "dropped" not in out:
                     out["dropped"] = {
