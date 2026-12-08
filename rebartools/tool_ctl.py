@@ -4592,6 +4592,14 @@ class ToolCtl:
             topic = str(meta.get("topic") or h.get("title") or "").strip()
             if not topic or topic.lower() not in asked:
                 continue
+            # The mirror keeps one topic per memory, and a question that names
+            # that topic only as part of a longer phrase is about the phrase's
+            # own subject. "what is my wifi kitchen" names a kitchen, and the
+            # mirror answered it with the wifi after the local query had already
+            # declined: the same wrong answer, reached by a second path.
+            tail = possessive_tail(text)
+            if tail and tail != topic.lower():
+                continue
             at = str(h.get("updatedAt") or h.get("createdAt") or "")
             key = topic.lower()
             if key not in newest or at > newest[key][0]:
