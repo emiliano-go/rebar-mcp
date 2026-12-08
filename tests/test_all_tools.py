@@ -32,9 +32,11 @@ fails = 0
 # A skeleton is written against the registry, so a renamed field has to fail
 # HERE and by name instead of surfacing later as a confusing refusal.
 for spec in registry["tools"]:
-    entry = server.PHRASING.get(spec["name"])
+    # the tool's own declaration wins; the adapter's table is only a fallback
+    entry = spec.get("phrasing") or server.PHRASING.get(spec["name"])
     if entry is None:
-        print("FAIL %-14s no phrasing for this tool" % spec["name"])
+        print("FAIL %-14s declares no phrasing and has no fallback"
+              % spec["name"])
         fails += 1
         continue
     for lead, _tail in (entry if isinstance(entry, list) else [entry]):
@@ -81,6 +83,61 @@ try:
 except ValueError as e:
     print("FAIL travel-title render: %s" % e)
     fails += 1
+
+# A tool nobody wrote a sentence for still works, which is the point of moving
+# phrases into the declaration: adding a tool no longer means editing the
+# adapter. These use synthetic specs so the gates keep meaning something when
+# the shipped registry changes.
+declared = {"name": "notes", "fields": {"title": "keyword"},
+            "phrasing": [["jot {title} down", {}]]}
+try:
+    sentence = server._sentence(declared, "create",
+                                {"action": "create", "title": "milk"})
+    ok = sentence == "jot milk down"
+    print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", "declared",
+                                     sentence, "declared shape used"))
+    if not ok:
+        fails += 1
+except ValueError as e:
+    print("FAIL declared      render: %s" % e)
+    fails += 1
+
+custom = {"name": "gadgets", "fields": {"title": "keyword", "place": "place"}}
+try:
+    sentence = server._sentence(custom, "create",
+                                {"action": "create", "title": "widget",
+                                 "place": "Rome"})
+    ok = sentence.startswith("add a gadgets widget") and "Rome" in sentence
+    print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", "undeclared",
+                                     sentence, "rendered from its fields"))
+    if not ok:
+        fails += 1
+except ValueError as e:
+    print("FAIL undeclared    render: %s" % e)
+    fails += 1
+
+blank = {"name": "blanks", "fields": {}}
+try:
+    server._sentence(blank, "create", {"action": "create"})
+    print("FAIL blank         rendered a sentence for a tool with no fields")
+    fails += 1
+except ValueError:
+    print("%-4s %-14s %-58s -> %s" % ("ok", "blank",
+                                     "no fields and no declaration",
+                                     "refused"))
+
+# A structured delete must never be served by the create shape: that would do
+# the wrong thing to somebody who asked to remove a record.
+facts_spec = next(s for s in registry["tools"] if s["name"] == "facts")
+try:
+    server._sentence(facts_spec, "delete", {"action": "delete",
+                                            "title": "coffee"})
+    print("FAIL delete        rendered a create shape for a delete")
+    fails += 1
+except ValueError:
+    print("%-4s %-14s %-58s -> %s" % ("ok", "delete",
+                                     "a structured delete of a shipped tool",
+                                     "refused"))
 
 print("\n%d tool(s) failed" % fails)
 sys.exit(1 if fails else 0)

@@ -68,10 +68,12 @@ def mcp_tools(ctrl):
     return out
 
 
-# The phrasing each tool is known to accept, filled from the call's own fields.
-# These are the same shapes the model's battery tests, so a structured call
-# lands on a sentence the engine has been measured against. A tool with no
-# template here is not guessed at: it refuses and asks for `text`.
+# Fallback phrasings for a registry that predates the move into each tool's
+# spec. A tool now declares its own sentence under `phrasing`, and one that
+# declares fields but no sentence is rendered from those fields, so adding a
+# tool no longer means editing this file. This table stays so an older or a
+# generated registry still renders; a tool with neither fields nor phrasing
+# refuses rather than guesses.
 # The lead is the sentence's skeleton: every placeholder in it is required, and
 # a missing one is a refusal. The tail is detail - appended only when the caller
 # actually supplied that field, so a partial call still renders.
@@ -104,6 +106,22 @@ PHRASING = {
 }
 
 
+def _generic(spec):
+    """A sentence for a tool that declares fields but no phrase shape.
+
+    The point of the move: a tool somebody adds should be usable without
+    editing this file. Its first declared field names it and the rest become
+    detail, so the result is a sentence the engine can validate rather than a
+    JSON blob. A tool with no fields at all still refuses, because there is
+    nothing to say.
+    """
+    fields = list((spec.get("fields") or {}))
+    if not fields:
+        return None
+    tail = {f: "%s {v}" % f for f in fields[1:]}
+    return [["add a %s {%s}" % (spec["name"].replace("_", " "), fields[0]), tail]]
+
+
 def _sentence(spec, action, args):
     """The canonical sentence for one structured call.
 
@@ -116,12 +134,25 @@ def _sentence(spec, action, args):
         return args["text"].strip()
     if action == "query":
         return "what is in my %s" % spec["name"].replace("_", " ")
+    if action not in ("create", "edit"):
+        # The shapes above are sentences for a new record. A delete is a
+        # different sentence and no tool declares one yet, so this refuses.
+        # Rendering the create shape here would carry out the wrong action on
+        # a caller who asked to remove something, which is worse than a
+        # refusal however loudly it is worded.
+        raise ValueError("no declared phrase expresses a %s of %s, and the "
+                         "create shape would do the wrong thing. Say it in "
+                         "words with `text`, as you would say it to a person"
+                         % (action, spec["name"]))
     name = spec["name"]
-    phrasing = PHRASING.get(name)
+    # The sentence belongs to the tool that accepts it: a registry entry may
+    # declare one, a generated entry is rendered from its own fields, and the
+    # table above only serves a registry written before either was possible.
+    phrasing = spec.get("phrasing") or PHRASING.get(name) or _generic(spec)
     if phrasing is None:
-        raise ValueError("%s has no phrasing here yet; pass `text` with the "
-                         "request in your own words, which is what the engine "
-                         "validates anyway" % name)
+        raise ValueError("%s declares no fields and no phrasing, so there is "
+                         "no sentence to render; say it in words with `text` "
+                         "instead" % name)
     fields = spec.get("fields") or {}
     slots = {}
     for field, typ in fields.items():

@@ -84,7 +84,17 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "schedule a meeting with {who}",
+     {
+      "date": "on {v}",
+      "time": "at {v}",
+      "location": "in {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "expenses",
@@ -165,7 +175,15 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "i spent {amount} on {item}",
+     {
+      "date": "on {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "shopping",
@@ -251,7 +269,13 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add {item} to my shopping list",
+     {}
+    ]
+   ]
   },
   {
    "name": "contacts",
@@ -300,7 +324,16 @@
      "read",
      "local_write"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add contact {title}",
+     {
+      "birthday": "birthday {v}",
+      "city": "in {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "issues",
@@ -364,7 +397,16 @@
      "read",
      "local_write"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add an issue: {title}",
+     {
+      "assignee": "assign to {v}",
+      "due": "due {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "invoices",
@@ -421,7 +463,16 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "create an invoice for {title}",
+     {
+      "amount": "amount {v}",
+      "due": "due {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "crm",
@@ -487,7 +538,16 @@
      "read",
      "local_write"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add a deal: {title}",
+     {
+      "contact": "with {v}",
+      "value": "worth {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "inventory",
@@ -550,7 +610,15 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add {qty} {item} to inventory",
+     {
+      "location": "in {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "books",
@@ -626,7 +694,15 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add {title} to my books",
+     {
+      "due": "due {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "meds",
@@ -695,7 +771,15 @@
      "read",
      "local_write"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "i took my {title}",
+     {
+      "time": "at {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "subscriptions",
@@ -752,7 +836,16 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add a subscription: {title}",
+     {
+      "amount": "{v} a month",
+      "renewal": "renewing {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "travel",
@@ -817,7 +910,23 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add a trip to {city}",
+     {
+      "date": "on {v}",
+      "title": "for {v}"
+     }
+    ],
+    [
+     "add a trip: {title}",
+     {
+      "city": "to {v}",
+      "date": "on {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "jobs",
@@ -878,7 +987,15 @@
      "read",
      "local_write"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "log a job: {title}",
+     {
+      "applied": "applied {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "messages",
@@ -942,7 +1059,15 @@
      "read",
      "local_write"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add a message: {title}",
+     {
+      "recipient": "to {v}"
+     }
+    ]
+   ]
   },
   {
    "name": "facts",
@@ -1055,7 +1180,13 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "remember that my {title} is {value}",
+     {}
+    ]
+   ]
   },
   {
    "name": "procedures",
@@ -1123,7 +1254,13 @@
      "local_write",
      "destructive"
     ]
-   }
+   },
+   "phrasing": [
+    [
+     "add a procedure: {title} is {value}",
+     {}
+    ]
+   ]
   }
  ],
  "surfaces": {
