@@ -448,6 +448,34 @@ REQ_FIELDS = {"expenses": ["amount"], "meetings": ["date", "time"],
 # ("to my shopping list"), never a name.
 LEARN_STOP = {"my", "your", "the", "a", "an", "to", "on", "for", "of",
               "at", "in", "and", "or", "with", "is"}
+
+
+def _lesson_subject_phrase(text):
+    """What stands in front of " is " in a lesson, teaching words taken off.
+
+    "remember that Ana is ...", "Ana is ..." and "my sister is ..." all name a
+    subject in the same place. A question puts its interrogative there instead,
+    which is why the caller rejects that shape rather than teaching it.
+    """
+    low = str(text or "").lower().strip()
+    for lead in ("remember that ", "remember ", "note that ", "note down ",
+                 "note "):
+        if low.startswith(lead):
+            low = low[len(lead):].lstrip()
+            break
+    if " is " not in low:
+        return ""
+    return low.split(" is ", 1)[0].strip()
+
+
+def _owned_lesson(text):
+    """True when the lesson names something of the owner's ("my plumber is ..").
+
+    That possessive is what makes the answer say "your plumber": the owner is
+    describing their own world. A lesson that opens with a name instead is about
+    that person, and calling them the owner's "your ana" would be wrong.
+    """
+    return bool(re.match(r"(?:my|our)\s+", _lesson_subject_phrase(text)))
 # Generic nouns that name nothing by themselves: "log my dose" or "add to
 # my reading list" would create records no query could ever address.
 # Meaningful generics ("schedule a meeting" -> title 'meeting') stay.
@@ -5393,15 +5421,9 @@ class ToolCtl:
         """
         if not t.get("unique_topic"):
             return None
-        low = text.lower().strip()
-        for lead in ("remember that ", "remember ", "note that ", "note down ",
-                     "note "):
-            if low.startswith(lead):
-                low = low[len(lead):]
-                break
-        if " is " not in low:
+        subject = _lesson_subject_phrase(text)
+        if not subject:
             return None
-        subject = low.split(" is ", 1)[0].strip()
         subject = re.sub(r"^(?:my|our|their|the|a|an)\s+", "", subject)
         words = re.findall(r"[a-z0-9][a-z0-9'\-]*", subject)
         if not words or len(words) > 3:
@@ -7732,6 +7754,12 @@ class ToolCtl:
                                 "note": "create would produce an unnamed "
                                         "record"}
                     fields[name_f] = named
+                    # carried to the result, not stored: the record is about
+                    # that person, so an answer must not call them the owner's
+                    # "your ana". Only the sentence just taught is affected, so
+                    # the flag does not belong in the record's fields.
+                    if not _owned_lesson(text):
+                        fields["_named_subject"] = named
             if "source" in t["fields"]:
                 # multi-user provenance: who taught this record
                 fields["source"] = "user:" + self.user
@@ -7793,7 +7821,14 @@ class ToolCtl:
                 self.pending = {"action": "create", "tool": tool, "changes": fields}
                 return {"status": "pending_confirm", "tool": tool, "action": "create"}
             rec = self.do_create(tool, dict(fields))
-            return {"status": "done", "tool": tool, "action": "create", "record": rec}
+            out = {"status": "done", "tool": tool, "action": "create",
+                   "record": rec}
+            if fields.get("_named_subject"):
+                # the sentence named its subject in front of the verb, so this
+                # record is about that person and not about its owner: an
+                # answer must not call them the owner's "your ana"
+                out["named_subject"] = fields["_named_subject"]
+            return out
 
         fields["_day_part"] = self.day_part(ident_text)
         mode, cands, near = self.resolve(tool, fields,
