@@ -5516,11 +5516,109 @@ class ToolCtl:
     def handle(self, text, files=None, on_event=None):
         """One choke point, so no answer reaches a caller bare.
 
-        Everything a turn can answer goes through here and comes back carrying
-        the evidence for it when it came from a store. See `_with_evidence`.
+        Everything a turn can answer goes through here. The answer is
+        re-derived from the store first (`_verify`) and only then does it carry
+        the evidence for it (`_with_evidence`). The order matters: evidence on
+        an answer that failed its own check would be a citation for something
+        refused.
         """
-        return self._with_evidence(
-            self._handle_turn(text, files=files, on_event=on_event))
+        return self._with_evidence(self._verify(
+            self._handle_turn(text, files=files, on_event=on_event)))
+
+    def _project(self, tool, rec):
+        """What an answer states about a record, and nothing else.
+
+        The comparison has to be on the fields an answer actually states. A
+        record also carries bookkeeping that never reaches the person (its
+        derived relations, the window rows), and holding an answer to those
+        would turn a harmless metadata change into a refusal.
+        """
+        keys = set((self.tools.get(tool) or {}).get("fields") or {})
+        keys.update(("title", "item", "value"))
+        out = {}
+        for key in sorted(keys):
+            if key in rec:
+                out[key] = json.dumps(rec[key], sort_keys=True, default=str)
+        return out
+
+    def _digest(self, tool, rec):
+        """A fingerprint of one answer's claim, computable outside REBAR.
+
+        Anyone holding the answer can read the archive and recompute this,
+        which is what makes the claim checkable rather than merely confident.
+        `verify_answer.py` does exactly that, sharing no code with this method.
+        """
+        import hashlib
+        body = json.dumps({"tool": tool, "id": str(rec.get("id")),
+                           "fields": self._project(tool, rec)},
+                          sort_keys=True, default=str)
+        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    def _refuse_unverifiable(self, result, why):
+        """An answer nobody can check is not an answer."""
+        return {"status": "abstain", "reason": "verify_failed",
+                "tool": result.get("tool"),
+                "note": ("I will not answer that: %s. Ask me again, or tell me "
+                         "once more so I can store it." % why)}
+
+    def _verify(self, result):
+        """Re-derive the answer from the store before it is allowed out.
+
+        A citation says which record answered, which only shows where the
+        answer claims to come from. This reads the archive off disk again,
+        after the answer was built, and compares what the person is about to be
+        told with what the file holds now.
+
+        The value is in the second pass being separate: a concurrent turn may
+        have moved the record, and a read path may produce something the file
+        cannot reproduce. Either way the answer is refused rather than shipped.
+        A wrong answer that cites itself is worse than a refusal, because the
+        citation makes it look checked.
+
+        The refusal drops the values. Handing back the records it just declined
+        to stand behind would be the same mistake in a different shape.
+        """
+        if not isinstance(result, dict) or result.get("status") != "done":
+            return result
+        if "evidence" in result:
+            return result
+        tool = result.get("tool")
+        answered = result.get("records")
+        if not isinstance(tool, str) or not isinstance(answered, list):
+            return result
+        if not answered or tool not in self.tools:
+            return result
+        try:
+            fresh = {str(r.get("id")): r for r in self._read(tool)}
+        except (OSError, ValueError):
+            return self._refuse_unverifiable(
+                result, "the archive could not be read back")
+        for rec in answered:
+            if not isinstance(rec, dict):
+                continue
+            rid = rec.get("id")
+            now = fresh.get(str(rid)) if rid else None
+            if now is None:
+                # a row written by hand may carry no id. It can still be
+                # verified on what it states, so it is not refused for missing
+                # bookkeeping, and it is not accepted on a match of many.
+                want = self._project(tool, rec)
+                same = [r for r in fresh.values()
+                        if self._project(tool, r) == want]
+                if len(same) == 1:
+                    now = same[0]
+            if now is None:
+                return self._refuse_unverifiable(
+                    result, "the record behind this is no longer stored")
+            before = self._project(tool, rec)
+            after = self._project(tool, now)
+            if before != after:
+                moved = sorted(k for k in set(before) | set(after)
+                               if before.get(k) != after.get(k))
+                return self._refuse_unverifiable(
+                    result, "the record changed while I was answering (%s)"
+                    % ", ".join(moved))
+        return result
 
     def _with_evidence(self, result):
         """Every answer about the person's records says where it came from.
@@ -5557,6 +5655,7 @@ class ToolCtl:
             cite["since"] = rec.get("valid_from") or "unknown"
             if rec.get("source"):
                 cite["source"] = rec["source"]
+            cite["digest"] = self._digest(tool, rec)
             cites.append(cite)
         if cites:
             result["evidence"] = cites
