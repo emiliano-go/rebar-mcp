@@ -4586,9 +4586,6 @@ class ToolCtl:
         low = " %s " % text.lower()
         if " my " not in low:
             return None
-        nouns = (self.ex_keyword(text, "facts").get("specific") or [])
-        if not nouns:
-            return None
         # the topic phrase is what follows "my"; its LAST word must appear
         # in the record title, so "what is my office kitchen" cannot
         # nominate a taught "office" fact through a shared first noun
@@ -4599,10 +4596,24 @@ class ToolCtl:
         if not words:
             return None
         last_w = words[-1]
-        hits = [r for r in self._read("facts")
-                if last_w in str(r.get("title", "")).lower()
-                and any(_noun_rx(n).search(str(r.get("title", "")).lower())
-                        for n in nouns)]
+        nouns = (self.ex_keyword(text, "facts").get("specific") or [])
+        # A taught topic is the user's ground truth even when the shared
+        # registry has never heard of it. This used to require one of the
+        # facts tool's REGISTERED nouns to match the title as well, so a fact
+        # taught as "my probe marker is ..." could be recalled only if
+        # "marker" happened to be in that list; otherwise the question fell
+        # through and an unrelated tool answered it. The stored title is the
+        # evidence. A registered noun in the question still matches on its
+        # own, which is how the long-standing topics keep their answers.
+        hits = []
+        for r in self._read("facts"):
+            title = str(r.get("title", "")).lower()
+            if last_w not in title:
+                continue
+            if nouns and any(_noun_rx(n).search(title) for n in nouns):
+                hits.append(r)
+            elif set(words) == set(re.findall(r"[a-z0-9]+", title)):
+                hits.append(r)
         if not hits:
             return None
         return {"status": "done", "tool": "facts", "action": "query",
@@ -6260,13 +6271,15 @@ class ToolCtl:
                 self.docs["files"] if self.docs is not None else None, text)
             if rv is not None and (rv.get("status") == "done" or _fileish):
                 return rv
+        # A taught personal fact outranks everything below for possessive
+        # what-is questions: "what is my office" is the user's own ground
+        # truth, not a document lookup. It is asked of the user's store
+        # whether or not an archive is loaded, because the store is the
+        # evidence and the archive is not.
+        fp = self._facts_first(text)
+        if fp is not None:
+            return fp
         if self.docs is not None or os.path.exists(self._docs_manifest_path()):
-            # a taught personal fact outranks the loaded archive for
-            # possessive what-is questions: "what is my office" is the
-            # user's own ground truth, not a document lookup
-            fp = self._facts_first(text)
-            if fp is not None:
-                return fp
             if self._docs_last is not None and _depth_followup(text):
                 # a bare depth request ("more in depth explanation?") refers
                 # to the previous docs answer, not to a new subject
