@@ -1367,14 +1367,17 @@ class ToolCtl:
         """The record this label is one slip away from, or None.
 
         A modifier can be wrong rather than new: "olive oill" is not a second
-        product, it is "olive oil" mistyped. Anything within two edits of a
-        label already on the list is asked about instead of written, because
-        asking once costs a line and a duplicate costs a list that quietly
-        disagrees with itself.
+        product, it is "olive oil" mistyped. Two comparisons, because string
+        distance alone misses half of it: the whole label one or two edits
+        away, and any single word one slip from a word already in use
+        ("olive soil" is far from "olive oil" as a string and one letter from
+        it as a word). Asking costs a line; a duplicate costs a list that
+        quietly disagrees with itself.
         """
         want = (label or "").strip().lower()
         if not want:
             return None
+        wwords = [w for w in re.split(r"[^a-z0-9']+", want) if len(w) > 3]
         try:
             recs = self._load(tool)
         except Exception:
@@ -1385,7 +1388,109 @@ class ToolCtl:
                 continue
             if self._edit_le(want, got, 2 if len(got) > 6 else 1):
                 return got
+            for g in [w for w in re.split(r"[^a-z0-9']+", got) if len(w) > 3]:
+                for w in wwords:
+                    if w != g and self._edit_le(w, g, 2 if len(g) > 6 else 1):
+                        return got
         return None
+
+    # ---------- what your own answers settled about a label ----------
+    def _labels_path(self):
+        return os.path.join(self.data, "label_verdicts.json")
+
+    def _labels_get(self):
+        """The longer labels your answers already decided.
+
+        {"olive oil": "separate", "oat milk": "same"} - learned, not listed,
+        because no vocabulary can hold every material a person shops for.
+        """
+        try:
+            d = json.load(open(self._labels_path()))
+        except Exception:
+            return {}
+        if not isinstance(d, dict):
+            return {}
+        return {str(k).strip().lower(): v for k, v in d.items()
+                if isinstance(v, str) and v in ("separate", "same")}
+
+    def _labels_save(self, d):
+        tmp = self._labels_path() + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(dict(sorted(d.items())), fh, indent=1)
+            fh.write("\n")
+            os.replace(tmp, self._labels_path())
+
+    def _guess_label(self, tool, name_f, text):
+        """The one existing label these words are a slip away from.
+
+        Word-level, not string-level, which is what makes it reachable:
+        "olive coil" and "olive oil" are far apart as strings and one letter
+        apart as words. More than one candidate claims nothing - a guess is
+        only worth making when there is a single one.
+        """
+        # three-letter words count: the commonest household nouns are short
+        # ("oil", "jam", "ham"), and the guess is a question, not a write
+        words = [w for w in re.split(r"[^a-z0-9']+", (text or "").lower())
+                 if len(w) >= 3]
+        if not words:
+            return None
+        try:
+            recs = self._load(tool)
+        except Exception:
+            return None
+        hits = []
+        for r in recs:
+            got = str(r.get(name_f) or "").strip()
+            if not got:
+                continue
+            for g in [x for x in re.split(r"[^a-z0-9']+", got.lower())
+                      if len(x) >= 3]:
+                if any(w != g and self._edit_le(w, g, 2 if len(g) > 6 else 1)
+                       for w in words):
+                    hits.append(got)
+                    break
+        return hits[0] if len(hits) == 1 else None
+
+    def _guess_pending(self, tool, text):
+        """Ask about the one existing label these words are a slip away from.
+
+        Returns the pending_confirm reply, or None when there is no single
+        candidate. A guess is a question and never a lesson: answering it
+        teaches nothing, because the words were probably just mistyped. Only
+        used where the name is all a record needs - elsewhere a create would
+        be missing required fields, and a question that cannot be answered
+        with a record is worse than no question.
+        """
+        t = self.tools.get(tool) or {}
+        fields = t.get("fields") or {}
+        name_f = ("item" if "item" in fields else
+                  ("title" if "title" in fields else None))
+        need = set(REQ_FIELDS.get(tool) or [])
+        if not name_f or (need - {name_f}):
+            return None
+        guess = self._guess_label(tool, name_f, text)
+        if not guess:
+            return None
+        changes = {name_f: guess}
+        if "source" in fields:
+            changes["source"] = "user:" + self.user
+        self.pending = {"action": "create", "tool": tool,
+                        "changes": changes, "label_guess": guess}
+        return {"status": "pending_confirm", "tool": tool, "action": "create",
+                "note": "did you mean '%s'? say confirm to add it, or no to "
+                        "leave it" % guess}
+
+    def _label_verdict(self, label):
+        return self._labels_get().get((label or "").strip().lower())
+
+    def _label_settle(self, label, verdict):
+        """Remember the answer, so the same words ask at most once."""
+        lab = (label or "").strip().lower()
+        if " " not in lab or verdict not in ("separate", "same"):
+            return
+        d = self._labels_get()
+        d[lab] = verdict
+        self._labels_save(d)
 
     @staticmethod
     def _edit_le(a, b, k):
@@ -1416,6 +1521,7 @@ class ToolCtl:
 
     def route(self, text):
         low = text.lower()
+        toks = [w for w in re.split(r"[^a-z0-9:/]+", low) if w]
         uniq = self._distinctive_kws()
         hits = {}
         for name, t in self.tools.items():
@@ -1427,9 +1533,32 @@ class ToolCtl:
             for k in t["keywords"]:
                 if re.search(r"\b%s\b" % re.escape(k), low):
                     n += (1.5 if k in uniq else 1.0) * len(k)
+            fuzzy = 0.0
             for k in t.get("strong_keywords", []):
                 if re.search(r"\b%s\b" % re.escape(k), low):
                     n += 2.0 * len(k)
+                    continue
+                # One slip of the keyboard is still this keyword's evidence,
+                # at half weight: "sped"/"speend"/"spned" are "spend", and
+                # without this a misspelt query verb lost the tool entirely
+                # and the decoder then answered a TRUNCATED version of the
+                # question. Exactly one edit, never two - two slips reach
+                # ordinary words ("eating" is two from "meeting") - and weak
+                # keywords get no tolerance at all.
+                if len(k) >= 4 and " " not in k and any(
+                        self._edit_le(w, k, 1) or ToolCtl._swap_within(w, k)
+                        for w in toks):
+                    fuzzy += 1.0 * len(k)
+            if fuzzy:
+                # a slip only counts where the tool is otherwise named, by an
+                # exact keyword or by one of its own nouns. "does" is one slip
+                # from "dose", and a question about giraffes must not reach
+                # the medicine cabinet on that alone.
+                named = bool(n) or any(
+                    _noun_rx(w).search(low)
+                    for w in ((t.get("nouns") or {}).get("specific") or []))
+                if named:
+                    n += fuzzy
             if n:
                 hits[name] = n
         if not hits:
@@ -3993,10 +4122,21 @@ class ToolCtl:
     # right. Enabled only with REBAR_DECODER=1; failures degrade to the
     # doorman's answer.
 
+    # Phrasing, not values: these may vanish in a repair because the canonical
+    # form expresses them differently ("lunch cost me 25" -> "add an expense
+    # of 25 for lunch"). A word that names or measures something is not here,
+    # and dropping one of those is what the copy gate refuses.
     _COPY_STOP = {"my", "the", "a", "an", "to", "on", "at", "as", "is",
-                  "are", "was", "that", "me", "i", "do", "did", "have",
-                  "and", "for", "of", "from", "list", "how", "much", "with",
-                  "spent", "spend", "dollars"}
+                  "are", "was", "were", "be", "been", "being", "that", "me",
+                  "i", "we", "us", "you", "your", "they", "them", "their",
+                  "he", "she", "his", "her", "its", "it", "this", "these",
+                  "those", "there", "here", "some", "any", "please", "just",
+                  "do", "did", "have", "and", "or", "for", "of", "from",
+                  "list", "how", "much", "with", "spent", "spend", "dollars",
+                  "cost", "costs", "costing", "paid", "pay", "charge",
+                  "charged", "buy", "bought", "get", "got", "need", "needs",
+                  "want", "wants", "add", "added", "log", "logged", "record",
+                  "recorded", "mark", "marked"}
 
 
     def _grammar_tokens(self):
@@ -4053,6 +4193,26 @@ class ToolCtl:
             reach = 2 if len(p) >= 6 else 1
             if any(self._edit_within(p, o, reach) or
                    ToolCtl._swap_within(p, o) for o in otoks):
+                continue
+            return False
+        # The other direction: a repair may substitute a word, never drop one.
+        # "add olive coil" repaired to "add oil" quietly loses "olive", and a
+        # request answered with a word removed is a narrower request than the
+        # one that was made. A word that survives as a near-miss is a repaired
+        # typo, which is the whole point of the decoder; a word that simply
+        # vanishes is the decoder editing the ask.
+        ptoks = set(re.findall(r"[a-z0-9:/]+", prop.lower()))
+        # a word is allowed to survive as a repair: "sped" against "spend" is
+        # grammar misspelt, treated exactly like a value misspelt
+        keep = ptoks | gram | self._COPY_STOP
+        for o in otoks:
+            if o in keep:
+                continue
+            if any(ch.isdigit() for ch in o):
+                return False     # a dropped quantity changes the ask
+            reach = 2 if len(o) >= 6 else 1
+            if any(self._edit_within(o, k, reach) or
+                   ToolCtl._swap_within(o, k) for k in keep):
                 continue
             return False
         return True
@@ -4198,27 +4358,22 @@ class ToolCtl:
             fields[f] = sp[3]
         return fields
 
-    def _named_tools(self, text):
-        """The record tools the words themselves name.
+    def _claimed_tool(self, text):
+        """The one tool the words themselves point at, or None.
 
         A repair may fix a typo; it may not answer a request that named one
-        tool with a different one, because that is not a repair, it is a
-        different request. Only tool names and strong keywords count: the
-        weak keywords ("log", "list") are shared ground, and refusing on
-        those would block the repairs that work today.
+        tool with a different one, because that is a different request. The
+        router's own weighted reading decides, so weak keywords count too -
+        "the expenses log" names expenses - while still being outvoted by a
+        tool's real vocabulary, because each word's evidence is scaled by how
+        specific it is. An ambiguous reading claims nothing and blocks
+        nothing.
         """
-        low = (text or "").lower()
-        out = set()
-        for name, t in self.tools.items():
-            for w in [name] + list(t.get("strong_keywords") or []):
-                w = str(w).lower().strip()
-                if not w:
-                    continue
-                # prefix, so a plural counts: "expense" names "expenses"
-                if re.search(r"(?<![a-z0-9])%s" % re.escape(w), low):
-                    out.add(name)
-                    break
-        return out
+        try:
+            got = self.route(text or "")
+        except Exception:                       # pragma: no cover - defensive
+            return None
+        return got if isinstance(got, str) else None
 
     def _intent_fallback(self, text, r):
         # decision events ride on the response as "fallback_trace"; the
@@ -4250,8 +4405,20 @@ class ToolCtl:
                       "reason": r.get("reason"),
                       "detail": r.get("detail")})
         if os.environ.get("REBAR_DECODER") != "1":
+            # the repairer is not here, so a dead end gets a question instead
+            # of nothing: the words may be one slip from a name that IS on the
+            # list. Only a name-shaped failure qualifies - a missing value is
+            # not something a near-miss name can fix.
+            gp = (self._guess_pending(r.get("tool"), text)
+                  if r.get("reason") in ("no_subject", "ambiguous") else None)
             r["fallback_trace"] = trace + [
                 {"step": "intent decoder", "verdict": "disabled"}]
+            if gp is not None:
+                gp["fallback_trace"] = trace + [
+                    {"step": "intent decoder", "verdict": "disabled"},
+                    {"step": "guess", "verdict": "asked about the one name "
+                                                 "these words are a slip from"}]
+                return gp
             return r
         try:
             try:
@@ -4259,9 +4426,20 @@ class ToolCtl:
             except ImportError:
                 intent_decoder = _ABSENT
             if not intent_decoder.available():
+                gp = (self._guess_pending(r.get("tool"), text)
+                      if r.get("reason") in ("no_subject", "ambiguous")
+                      else None)
                 r["fallback_trace"] = trace + [
                     {"step": "intent decoder",
                      "verdict": "no checkpoint loaded"}]
+                if gp is not None:
+                    gp["fallback_trace"] = trace + [
+                        {"step": "intent decoder",
+                         "verdict": "no checkpoint loaded"},
+                        {"step": "guess", "verdict": "asked about the one name "
+                                                     "these words are a slip "
+                                                     "from"}]
+                    return gp
                 return r
             prop = intent_decoder.decode(text)
         except Exception as e:
@@ -4273,6 +4451,15 @@ class ToolCtl:
             capture.record(text, r.get("reason"), "no_proposal")
             trace.append({"step": "intent decoder",
                           "verdict": "no proposal for this phrasing"})
+            # the repairer has nothing, so the dead end becomes a question:
+            # the words may be one slip from a name that IS on the list
+            gp = (self._guess_pending(r.get("tool"), text)
+                  if r.get("reason") in ("no_subject", "ambiguous") else None)
+            if gp is not None:
+                gp["fallback_trace"] = trace + [
+                    {"step": "guess", "verdict": "asked about the one name "
+                                                 "these words are a slip from"}]
+                return gp
             r["fallback_trace"] = trace
             return r
         trace.append({"step": "intent decoder", "verdict": "proposed",
@@ -4280,8 +4467,17 @@ class ToolCtl:
         if not self._copy_ok(text, prop):
             capture.record(text, r.get("reason"), "copy_rejected", prop)
             trace.append({"step": "copy gate",
-                          "verdict": "rejected - the proposal invents or "
-                                     "mangles your words"})
+                          "verdict": "rejected - the proposal invents, drops "
+                                     "or mangles your words"})
+            # a rejected repair leaves the same dead end a missing one does,
+            # so the same question is the honest answer
+            gp = (self._guess_pending(r.get("tool"), text)
+                  if r.get("reason") in ("no_subject", "ambiguous") else None)
+            if gp is not None:
+                gp["fallback_trace"] = trace + [
+                    {"step": "guess", "verdict": "asked about the one name "
+                                                 "these words are a slip from"}]
+                return gp
             r["fallback_trace"] = trace
             return r
         trace.append({"step": "copy gate",
@@ -4292,18 +4488,17 @@ class ToolCtl:
         finally:
             self._in_fallback = False
         if r2.get("status") != "abstain":
-            named = self._named_tools(text)
-            if named and r2.get("tool") and r2.get("tool") not in named:
+            claimed = self._claimed_tool(text)
+            if claimed and r2.get("tool") and r2.get("tool") != claimed:
                 # a repair may fix a typo, but it may not answer a request
-                # that named one tool with another one
+                # that pointed at one tool with a different one
                 capture.record(text, r.get("reason"), "cross_tool", prop,
                                replay={"status": r2.get("status"),
                                        "tool": r2.get("tool")})
                 trace.append({"step": "replay",
-                              "verdict": "abstained - the words name %s, and "
-                                         "this repair would use the %s tool"
-                                         % (", ".join(sorted(named)),
-                                            r2.get("tool"))})
+                              "verdict": "abstained - the words point at %s, "
+                                         "and this repair would use the %s "
+                                         "tool" % (claimed, r2.get("tool"))})
                 r["fallback_trace"] = trace
                 return r
             capture.record(text, r.get("reason"), "accepted", prop,
@@ -4319,6 +4514,15 @@ class ToolCtl:
         capture.record(text, r.get("reason"), "rejected", prop,
                        replay={"status": "abstain",
                                "reason": r2.get("reason")})
+        if r2.get("reason") == "access_denied":
+            # a denial is not a phrasing problem and must never be reported as
+            # one: the repair WAS understood and the policy forbade it, so the
+            # policy's own answer is the answer, with the path that produced it
+            trace.append({"step": "replay",
+                          "verdict": "denied by policy - the repair is "
+                                     "understood, the access rule forbids it"})
+            r2["fallback_trace"] = trace
+            return r2
         trace.append({"step": "replay",
                       "verdict": "abstained (%s) - the repaired phrasing "
                                  "still fails a gate, so the original "
@@ -4370,6 +4574,10 @@ class ToolCtl:
                          "removed": ok}, p)
                 if p["action"] == "create":
                     rec = self.do_create(p["tool"], dict(p["changes"]))
+                    if p.get("label_ask"):
+                        # the answer settles this label: it is its own thing,
+                        # so the same words never ask again
+                        self._label_settle(p["label_ask"], "separate")
                     if p.get("novel"):
                         # a confirmed novel item is now a taught entity of
                         # this tool: the next add is immediate (no
@@ -4436,6 +4644,10 @@ class ToolCtl:
             if pure_decline(text):
                 lost = dict(self.pending)
                 self.pending = None
+                if lost.get("label_ask"):
+                    # "no" means it is the thing already on the list, so the
+                    # same words never ask again either
+                    self._label_settle(lost["label_ask"], "same")
                 return {"status": "declined", "tool": lost.get("tool"),
                         "action": lost.get("action"),
                         "reply": "dropped - nothing was changed."}
@@ -5076,7 +5288,11 @@ class ToolCtl:
                         describes = bool(mods) and all(
                             w in self.QUALIFIERS for w in mods)
                         near = self._near_label(tool, name_f, label)
-                        if near or (not describes
+                        verdict = self._label_verdict(label)
+                        # ask only while the answer is unknown: your own
+                        # earlier answer settles this label for good, and a
+                        # qualifier never asked in the first place
+                        if near or (verdict is None and not describes
                                     and self._on_list(tool, name_f, bare)):
                             if near:
                                 note = ("you already have '%s' - is '%s' that "
@@ -5090,9 +5306,15 @@ class ToolCtl:
                                         % (bare, label))
                             self.pending = {"action": "create", "tool": tool,
                                             "changes": dict(fields),
-                                            "novel": label}
+                                            "novel": label,
+                                            "label_ask": label}
                             return {"status": "pending_confirm", "tool": tool,
                                     "action": "create", "note": note}
+                        if verdict == "same":
+                            # settled as the thing already on the list, so a
+                            # repeat of the longer words folds into it instead
+                            # of becoming a second line
+                            fields[name_f] = bare
             if name_f and not fields.get(name_f) \
                     and not nouns.get("specific") \
                     and not gen_ok and not who_ok:
@@ -5137,7 +5359,10 @@ class ToolCtl:
                                 "note": "'%s' is not on your list yet - "
                                         "confirm to add it" % novel}
                     # nothing can name this record - refuse rather than
-                    # write one no query could ever address
+                    # write one no query could ever address. A near-miss name
+                    # is normally the decoder's to repair; when it has nothing
+                    # to offer, _intent_fallback asks instead (one question,
+                    # never a guess written as a record)
                     return {"status": "abstain",
                             "reason": "no_subject",
                             "tool": tool,
@@ -5175,6 +5400,11 @@ class ToolCtl:
                 if topic is None and pos:
                     topic = pos[0][1]
                 if topic is None:
+                    # a create that cannot name its record is usually a name
+                    # that IS there, mistyped - "olive coil" is not a product,
+                    # it is "olive oil" one letter out. A word-level guess that
+                    # is the only one beats a dead end, and a guess never
+                    # teaches anything: it is a question, not a lesson.
                     return {"status": "abstain", "reason": "no_subject",
                             "tool": tool,
                             "note": "create would produce an unnamed record"}

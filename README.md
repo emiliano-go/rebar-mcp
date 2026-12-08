@@ -75,13 +75,24 @@ cases that need a path without that side effect.
 Nothing is unrestricted. The shipped default lives in code, as
 `mcp_client.DEFAULT_ALLOW`: read-shaped name globs (`*_read*`, `*_list*`,
 `*_search*`, `*_get*`, `*_find*`, `*_stat*`, `*_info*`, `*_status*` and their
-kin). On top of that list the organ admits any function whose **name and
-description both carry no verb of change** (`MUTATING_WORDS`), so a harmless
-function is reachable without being named - `wait`, `weather`, `ask` - while a
-quiet-looking name cannot smuggle a writer past it. The description counts
-because a name is a label, not a capability. It is in code rather than in a data
-file so that a fresh clone has the same policy and git review sees any change to
-it.
+kin). On top of that list the organ admits any function whose **name, description
+and required arguments all carry no verb of change** (`MUTATING_WORDS`,
+`MUTATING_ARGS`, `_writes_by_schema`), so a harmless function is reachable
+without being named - `wait`, `weather`, `ask` - while a quiet-looking name
+cannot smuggle a writer past it. Three signals, because each covers what the
+others miss: a name is a label, a description states intent, and a function that
+must be handed a `content`, a `cmd` or a `sql` argument is a writer whatever it
+calls itself. Reader-shaped arguments are deliberately absent from that set - a
+read needs a `path`, a `url`, a `query` or a `limit`. The policy is in code
+rather than in a data file so that a fresh clone has the same one and git review
+sees any change to it.
+
+That screen fails closed, so a genuine reader taking a write-shaped argument (a
+query builder given `sql`, run read-only) needs a way in that is not "open the
+whole catalogue". That is `mcp_harmless`, a claim about behaviour rather than a
+grant of access:
+
+    {"mcp_harmless": ["sql_reader"]}
 
 `mcp_allow` in the organ's `settings.json`, or `REBAR_MCP_ALLOW`, replaces the
 default with an explicit list of name globs:
@@ -112,23 +123,30 @@ and measure words a number introduces (`two cloves garlic` is garlic, `a punnet
 of berries` is berries). There is no cap: `organic free range eggs` keeps all
 three.
 
-Nothing is asked about a new label. Two questions remain, and both are real
-ambiguities:
+Nothing is asked about a new label. Three questions remain, and each one is a
+real ambiguity:
 
 - **a different product under a longer name** - the bare noun is already on the
   list and a modifier names a constituent (`olive oil` beside `oil`, `oat milk`
   beside `milk`), so this could be that same thing or a second line;
 - **a slip rather than a product** - the label sits within two edits of one
-  already on the list (`oliv oil` beside `olive oil`), which is a typo.
+  already on the list (`oliv oil` beside `olive oil`), or one single word is a
+  slip from a word already in use (`olive soil` beside `olive oil`, which
+  whole-string distance cannot see);
+- **a dead end** - the create cannot name a record at all because the name is
+  unknown, and the words are a slip from a name that IS on the list (`olive
+  coil`). When the intent decoder has a repair it owns that; when it has none,
+  the organ asks instead of refusing with nothing.
 
 A modifier that only says how much or what state describes the thing already
 there and is written without a question: `large eggs` beside `eggs` is eggs in a
-size, `whole milk` beside `milk` is milk. Those vocabularies are `QUALIFIERS`
-and `CONSTITUENTS` beside the label rule in `tool_ctl.py`, in code so they can
-be read and grown.
-
-Confirming either question adds the label as its own entry and teaches it, so it
-never asks twice.
+size, `whole milk` beside `milk` is milk. `QUALIFIERS`, `CONSTITUENTS` and
+`LABEL_STOP` sit beside the label rule in `tool_ctl.py`, in code so they can be
+read and grown - and they are only the starting point, because **the answer
+settles the label**, in `label_verdicts.json`. An unlisted material such as
+`teff oil` therefore asks once and never again: "confirm" settles it as its own
+thing, "no" settles it as the thing already on the list, and later adds of the
+same words fold into that entry instead of making a second line.
 
 ## Tests
 
