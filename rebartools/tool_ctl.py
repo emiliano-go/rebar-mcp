@@ -2608,6 +2608,9 @@ class ToolCtl:
         # turn names is that record's identity, so carry the per-tool answer
         # across instead of re-deriving it there
         self._turn_titles = {}
+        # resolution needs the sentence too: a tie is only a tie when the turn
+        # could not tell the records apart, and only the text knows that
+        self._turn_text = low
         hits = {}
         for name, t in self.tools.items():
             # weighted v3: length-weighted - a keyword's evidence scales
@@ -2982,6 +2985,43 @@ class ToolCtl:
         return None
 
     # ---------- resolution ----------
+    def _named_by_title(self, records):
+        """The one record whose stored title this turn names, or None.
+
+        A procedure called "kettle" is named by "descaling the kettle" even
+        though no registered noun covers the topic. Naming one record is not
+        the same as naming all of them, and asking which one makes the person
+        repeat a distinction they already made.
+        """
+        turn = set(re.findall(r"[a-z0-9]+",
+                              getattr(self, "_turn_text", "") or ""))
+        if not turn:
+            return None
+        named = []
+        for rec in records:
+            own = set(re.findall(
+                r"[a-z0-9]+",
+                str(rec.get("title") or rec.get("item") or "").lower()))
+            if own and own <= turn:
+                named.append(rec)
+        return named[0] if len(named) == 1 else None
+
+    def _candidate_label(self, rec):
+        """What a candidate is called, and how it differs from its siblings.
+
+        A date or a clock is the usual discriminator, but a procedure has
+        neither, and "kettle ()" asks the person to choose between two options
+        printed identically. Fall back to the text, then to the bare name.
+        """
+        name = rec.get("item") or rec.get("title") or rec.get("id")
+        detail = rec.get("date") or rec.get("time") or ""
+        if not detail:
+            body = str(rec.get("value") or "").strip()
+            if len(body) > 40:
+                body = body[:37] + "..."
+            detail = body
+        return "%s (%s)" % (name, detail) if detail else str(name)
+
     def resolve(self, tool, ident, query_mode=False):
         # policy filter first: records hidden from this principal never
         # resolve - not for queries, not for edits, not for deletes
@@ -3060,6 +3100,9 @@ class ToolCtl:
             if s > 0:
                 cands.append((r, s))
         if not has_ident:
+            one = self._named_by_title(records)
+            if one is not None:
+                return ("act", [one], [])
             return ("all", records, [])
         if not cands:
             return ("none", [], [rs[:3] for rs in near.values()])
@@ -3069,6 +3112,15 @@ class ToolCtl:
         cands.sort(key=lambda x: (-x[1], str(x[0].get("id"))))
         top = cands[0][1]
         tied = [r for r, s in cands if s == top]
+        # A tie is only real when the turn could not tell the records apart.
+        # "update the procedure for descaling the kettle" names one procedure
+        # even though the registry has no noun for kettle: the sentence says
+        # kettle and says nothing about knives. Asking which one makes the
+        # person repeat a distinction the sentence already made.
+        if len(tied) > 1:
+            one = self._named_by_title(tied)
+            if one is not None:
+                tied = [one]
         if len(tied) == 1:
             return ("act", tied, [])
         if len(cands) > 1 and top - cands[1][1] >= 2:
@@ -3128,10 +3180,33 @@ class ToolCtl:
         # correction cannot say when the old value stopped applying, and the
         # store could not answer "what was it before"
         rec.setdefault("valid_from", _now_iso())
+        self._derive_relations(tool, rec)
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)
         self._remember(tool, rec)
         return rec
+
+    def _derive_relations(self, tool, rec):
+        """A relation the declaration types, resolved against the registry.
+
+        A procedure names the tools it calls on, and that naming is the useful
+        part: it is what makes a procedure memory rather than a text blob. The
+        relation is not trusted as written, though. It is resolved against the
+        tools the registry actually declares, so a procedure that names
+        something absent gets no relation to it instead of a dangling one.
+        """
+        rel = ((self.tools.get(tool) or {}).get("relations") or {}).get("uses")
+        if not rel:
+            return
+        text = " ".join(str(rec.get(f, "") or "")
+                        for f in ("title", "value")).lower()
+        found = []
+        for name in self.tools:
+            if name == tool:
+                continue
+            if re.search(r"\b%ss?\b" % re.escape(name), text):
+                found.append(name)
+        rec["uses"] = sorted(found)
 
     def _fold_set(self, tool, records, rec, name_field):
         """Fold a repeated subject into the record already there.
@@ -3179,6 +3254,7 @@ class ToolCtl:
                     r["valid_from"] = now
                 r.update({k: v for k, v in changes.items()
                           if k not in ("was", "valid_from")})
+                self._derive_relations(tool, r)
                 self._save(tool, records)
                 self._journal(tool, "edit", before, r)
                 self._remember(tool, r)
@@ -6901,9 +6977,7 @@ class ToolCtl:
                         key = str(r.get("id"))
                         if key not in seen:
                             seen.add(key)
-                            flat.append("%s (%s)" % (
-                                r.get("item", r.get("title", r["id"])),
-                                r.get("date", r.get("time", ""))))
+                            flat.append(self._candidate_label(r))
                 if flat:
                     out["note"] = ("no %s matches every condition; "
                                    "closest: %s" % (tool, "; ".join(flat[:5])))
@@ -6923,8 +6997,7 @@ class ToolCtl:
                 # ambiguity - there is nothing on record to be ambiguous
                 # about; "several entries match" would be a lie
                 return {"status": "abstain", "reason": "nonexistent", "tool": tool}
-            names = ["%s (%s)" % (r.get("item", r.get("title", r["id"])),
-                                 r.get("date", r.get("time", "")))
+            names = [self._candidate_label(r)
                      for r in (cands if mode == "ambiguous" else cands[:3])]
             return {"status": "abstain", "reason": "ambiguous", "tool": tool,
                     "candidates": names,

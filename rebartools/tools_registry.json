@@ -987,6 +987,69 @@
      "query"
     ]
    }
+  },
+  {
+   "name": "procedures",
+   "keywords": [
+    "procedure",
+    "procedures",
+    "recipe",
+    "recipes",
+    "checklist",
+    "walkthrough"
+   ],
+   "strong_keywords": [
+    "procedure",
+    "procedures",
+    "recipe",
+    "recipes"
+   ],
+   "archive": "procedures.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "p",
+   "fields": {
+    "title": "keyword",
+    "value": "value"
+   },
+   "nouns": {
+    "specific": [
+     "backup",
+     "restore",
+     "reset",
+     "setup",
+     "install",
+     "upgrade",
+     "routine"
+    ],
+    "generic": [
+     "procedure",
+     "recipe",
+     "checklist"
+    ]
+   },
+   "unique_topic": true,
+   "relations": {
+    "uses": {
+     "kind": "tool-mention",
+     "targets": "tools"
+    }
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ]
+   }
   }
  ],
  "surfaces": {
@@ -1052,10 +1115,10 @@
    "retrieval": "date window"
   },
   "procedural": {
-   "store": null,
-   "status": "absent",
-   "validity": "none",
-   "retrieval": "none"
+   "store": "procedures.json",
+   "status": "present",
+   "validity": "valid_from plus per-field was",
+   "retrieval": "exact title, then tool mention"
   },
   "documentary": {
    "store": "docs.txt",
