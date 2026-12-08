@@ -4279,6 +4279,32 @@ class ToolCtl:
                 "docs layer unavailable (%s); the server needs the venv python "
                 "with numpy+sklearn" % e) from e
 
+    def _docs_source(self, tx, hdr):
+        """The file an answer came from, and the part of it that said so.
+
+        A citation naming the whole book is true and useless: the person still
+        has to find the passage themselves. Ingest records which section each
+        span belongs to (a heading chain, or a PDF page), so this looks the
+        passage back up in the archive and says where it was read. A document
+        that declared no sections returns the filename alone, because naming a
+        section nobody wrote dresses a guess up as a citation.
+        """
+        ctx = (getattr(self, "docs", None) or {}).get("ctx") or {}
+        doc, secs = ctx.get("doc") or b"", ctx.get("sections") or []
+        if not secs or not tx:
+            return hdr
+        try:
+            at = doc.find(tx.encode("latin-1"))
+        except (UnicodeEncodeError, AttributeError):
+            return hdr
+        if at < 0:
+            return hdr
+        for s in secs:
+            if s.get("start", 0) <= at < s.get("end", 0):
+                part = (s.get("section") or "").strip()
+                return "%s > %s" % (hdr, part) if part else hdr
+        return hdr
+
     def _docs_collect(self, path, everything=False):
         path = os.path.expanduser(path.strip().strip("'\"").rstrip(".,;:!?"))
         if os.path.isdir(path):
@@ -4733,9 +4759,10 @@ class ToolCtl:
                 pass
             return None
         if isinstance(span, tuple):
-            src = span[1]
+            src = self._docs_source(span[0], span[1])
         elif isinstance(span, list):
-            src = [s[1] for s in span]
+            src = [self._docs_source(s[0], s[1]) if isinstance(s, tuple)
+                   else s for s in span]
         else:
             src = None
         self._docs_note = None
