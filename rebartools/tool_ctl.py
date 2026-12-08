@@ -165,6 +165,23 @@ CREATE_VERBS = ("schedule", "book", "add", "create", "set up", "log", "record", 
 EDIT_VERBS = ("move", "reschedule", "edit", "change", "push", "update", "mark", "flag")
 DELETE_VERBS = ("cancel", "delete", "remove", "drop", "scratch", "forget")
 QUERY_VERBS = ("what", "which", "show", "list", "when", "how much", "how many", "who")
+
+# A counting question and a spending question are answered by different
+# arithmetic over the same rows, and both arrive at the same query action, so
+# the question has to pick the aggregate. Choosing it by the tool meant "how
+# many expenses do i have" reported what they add up to.
+COUNT_Q = re.compile(r"\bhow many\b|\bnumber of\b|\bcount\b", re.I)
+SUM_Q = re.compile(r"\bhow much\b|\btotal\b|\bspen(?:t|d|ding)?\b|\bcost\b|"
+                   r"\bworth\b", re.I)
+
+
+def aggregate_for(text, has_money):
+    """Which aggregate the question asks for, or None for a plain listing."""
+    if COUNT_Q.search(text or ""):
+        return "count"
+    if has_money and SUM_Q.search(text or ""):
+        return "sum"
+    return None
 # a question is never a write, even when a typo breaks the query word
 # ("how mch did i spend" must not create an expense from the leftover verb)
 QUESTION_SHAPE = re.compile(r"^\s*(what|who|when|where|why|how|which|whose)\b|.\?\s*$",
@@ -7591,12 +7608,16 @@ class ToolCtl:
                        "records": cands, "past": past}
                 return out
             out = {"status": "done", "tool": tool, "action": "query",
-                   "records": cands}
+                   "records": cands, "count": len(cands)}
             money_f = next((f for f, ty in t["fields"].items()
                             if ty == "money"), None)
             if money_f:
                 out["sum"] = round(sum(float(r.get(money_f, 0))
                                       for r in cands), 2)
+            # count and sum both stay on the result because both are true of
+            # the rows; aggregate names the one the question asked for, so the
+            # answer speaks that one instead of the tool's favourite.
+            out["aggregate"] = aggregate_for(text, bool(money_f))
             return out
         if mode in ("ambiguous", "all"):
             if not cands:
