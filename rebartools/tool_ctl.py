@@ -3905,6 +3905,13 @@ class ToolCtl:
     # record the previous turn touched. One rule: the last record any
     # mutation resolved stands in for the pronoun.
     ANAPHOR_RE = re.compile(r"\b(?:it|that|this|them|those|these)\b", re.I)
+    # A demonstrative directly in front of another determiner introduces the
+    # thing the sentence names ("forget that my milk is two litres"); it does
+    # not refer back to the last record. Two determiners cannot sit in a row in
+    # English, so the second one proves the first is not standing alone.
+    ANAPHOR_DETERMINER_RE = re.compile(
+        r"\b(?:it|that|this|them|those|these)\s+"
+        r"(?:my|our|your|the|a|an|its|their|his|her)\b", re.I)
 
     def _remember(self, tool, rec):
         """Note the record a turn just created or changed."""
@@ -3929,11 +3936,38 @@ class ToolCtl:
         never be doctored.
         """
         rec = getattr(self, "_last_record", None)
-        if not rec or not self.ANAPHOR_RE.search(text):
+        m = self.ANAPHOR_RE.search(text or "")
+        if not rec or m is None:
+            return text
+        if self.ANAPHOR_DETERMINER_RE.match(text, m.start()):
+            # the pronoun is a determiner, so the sentence already names what
+            # it is about. Substituting the last record here rewrote "forget
+            # that my milk is two litres" into "forget my milk my milk is two
+            # litres", and that extra noun routed to the shopping list and
+            # deleted its row instead of the fact that was asked about.
             return text
         if not _verb_hit(text.lower(), EDIT_VERBS + DELETE_VERBS):
             return text
         return self.ANAPHOR_RE.sub(rec["label"], text, count=1)
+
+    def _quoted_absent(self, text, rec):
+        """The value a destructive sentence asserts that the record lacks.
+
+        "Forget that my milk is two litres" asserts two things: a thing and an
+        amount. A list row that shares the thing holds no amount, so confirming
+        it would destroy something the owner never described. Only an asserted
+        quantity counts as a second part: "the meeting that is on friday"
+        describes one record, not two, and must stay deletable.
+        """
+        m = re.search(r"\b(?:is|was)\s+([^,;]{2,40}?)\s*$",
+                      str(text or "").strip().rstrip("?.!"), re.I)
+        if not m:
+            return None
+        want = m.group(1).strip().lower()
+        if not (QUANTITY_RX.match(want) or re.search(r"\d", want)):
+            return None
+        held = " ".join(str(v) for v in (rec or {}).values()).lower()
+        return None if want in held else want
 
     # -- Totem memory mirror -----------------------------------------
     # When REBAR_TOTEM=1 and a tool declares "totem_mirror", its records
@@ -8568,6 +8602,16 @@ class ToolCtl:
 
         rec = cands[0]
         if action == "delete":
+            quoted = self._quoted_absent(text, rec)
+            if quoted:
+                # a sentence that describes two fields cannot be satisfied by a
+                # record holding one of them: "forget that my milk is two
+                # litres" describes a fact, and the list row that shares the
+                # noun has nothing to do with the amount
+                return {"status": "abstain", "reason": "nonexistent", "tool": tool,
+                        "note": ("that record holds no %s, so it is not what "
+                                 "these words describe; nothing on record has "
+                                 "both parts." % quoted)}
             self.pending = {"action": "delete", "tool": tool, "record": rec}
             return {"status": "pending_confirm", "tool": tool, "action": "delete",
                     "record": rec,
