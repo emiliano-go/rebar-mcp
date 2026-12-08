@@ -224,6 +224,29 @@ def qualifier_word(text):
     return None
 
 
+# Words people append when they mean "my facts about X" rather than naming a
+# second subject of their own.
+TOPIC_TAIL_WORDS = {"fact", "facts", "info", "information", "record",
+                    "records", "note", "notes", "detail", "details", "value"}
+
+
+def possessive_tail(text):
+    """The subject of the "my ..." phrase, or None when there is no phrase.
+
+    "what is my office kitchen" asks about a kitchen, so the phrase's subject is
+    its last word once the words above are taken off. That word is the one that
+    has to reach a stored title, which is the rule _facts_first already applies
+    to what-is questions; the query path needed it too, because a topic word the
+    tool declares was enough to exempt the turn and list the whole store.
+    """
+    m = re.search(r"\bmy\s+([^.?!,;]+)", (text or "").lower())
+    if not m:
+        return None
+    words = [w for w in re.findall(r"[a-z0-9]+", m.group(1))
+             if w not in TOPIC_TAIL_WORDS]
+    return words[-1] if words else None
+
+
 # Words that shape a question rather than name the thing it is about. A
 # question that narrows to nothing is answered over the whole archive, which is
 # right only when the whole archive is what it asked for.
@@ -3816,6 +3839,10 @@ class ToolCtl:
                 return ("act", exact, [])
         hard = t.get("hard_fields", [])
         nouns = ident.get("_nouns", {})
+        # the subject the possessive phrase names, for the facts store (see the
+        # noun matching below)
+        subject = (possessive_tail(getattr(self, "_turn_text", "") or "")
+                   if tool == "facts" else None)
         dp = ident.get("_day_part")
         extra_persons = ident.get("_persons") or []
         has_ident = any(ident.get(f) for f in t["fields"] if f not in ("item", "title")) \
@@ -3861,8 +3888,20 @@ class ToolCtl:
                     continue
                 s += 1
             nm = 0
+            name_text = str(r.get("item", r.get("title", ""))).lower()
+            # The facts store holds values the owner taught, and its declared
+            # topic words stand in for them. The topic is what follows "my", so
+            # a phrase naming another subject is about that subject: "what is my
+            # office kitchen" and "when is my office lunch" are questions about a
+            # kitchen and a lunch, and the office fact answered both by sharing
+            # the noun. _facts_first already reads a topic this way for what-is
+            # questions; the query path needs the same reading, or a declared
+            # noun nominates a record the question never named.
+            noun_ok = not (subject and subject not in name_text)
             for w in nouns["specific"]:
-                if w in str(r.get("item", r.get("title", ""))).lower():
+                if not noun_ok:
+                    break
+                if w in name_text:
                     nm += 1
                     s += 2
             # a named subject is mandatory: field matches alone cannot
@@ -8961,6 +9000,21 @@ class ToolCtl:
             # something else.
             word = (qualifier_word(text)
                     or subject_word(text, _vocabulary(t)))
+            # The possessive phrase's own subject decides what the question is
+            # about when the word so far is only the store's own language. "what
+            # is my office kitchen" holds a declared "office", and the checks
+            # below exempt a declared word as naming the store rather than
+            # narrowing it, so the turn was read as a request for the whole store
+            # and answered with the office floor. The phrase names the kitchen.
+            # A word the question chose for itself is kept: "on my submarine
+            # list" narrows to the submarine, and the list is what it would be
+            # a list of.
+            tail = possessive_tail(text)
+            if word and tail and tail != word.strip().lower() \
+                    and word.strip().lower() in _vocabulary(t):
+                word = tail
+            elif not word:
+                word = tail
             if word and dim and word.strip().lower() == dim:
                 # the word is the column this question already uses, so it names
                 # no subject the store is missing
