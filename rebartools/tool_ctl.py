@@ -1967,8 +1967,8 @@ class ToolCtl:
                    and not any(ch.isdigit() for ch in w)
                    and not self._org_is_stale(ents[w]))
 
-    def _org_is_stale(self, entry):
-        """Whether an org word has gone unused long enough to forget.
+    def _stale(self, entry, days):
+        """Whether a dated entry has gone unused long enough to forget.
 
         An entry without a readable date is kept: promote_word always stamps
         one, so a hand-written entry is deliberate and outlives the clock. A
@@ -1983,7 +1983,11 @@ class ToolCtl:
             when = time.mktime(time.strptime(last, "%Y-%m-%d"))
         except Exception:
             return False
-        return (time.time() - when) > self.ORG_EXPIRE_DAYS * 86400
+        return (time.time() - when) > int(days) * 86400
+
+    def _org_is_stale(self, entry):
+        """The organisation layer's retention, as one use of _stale."""
+        return self._stale(entry, self.ORG_EXPIRE_DAYS)
 
     def _org_prune(self):
         """Remove expired words. Operator command, never the request path."""
@@ -2109,7 +2113,8 @@ class ToolCtl:
                 "rows": len(rows), "considered": len(uses),
                 "min_users": mu, "min_uses": mn,
                 "candidates": cands, "written": p,
-                "promoted": len(promoted), "expired": expired}
+                "promoted": len(promoted), "expired": expired,
+                "routines": self.consolidate_routines()}
 
     def promote_word(self, word):
         """Move one proposal into the layer, with the lineage behind it."""
@@ -2176,6 +2181,222 @@ class ToolCtl:
         ents = self._org_entries()
         return {"org": self._org_name(), "root": self._org_dir(),
                 "count": len(ents), "words": dict(sorted(ents.items()))}
+
+    # ---------- routines: where a word actually gets filed ----------
+    # A routine is the one habit this registry can hold without inventing a
+    # value: it answers WHICH tool, never WHAT the fields say. That is why it
+    # can exist at all. Every field the plan wanted to fill from repetition is
+    # a value the person states, so filling one would be a guess about content;
+    # which cabinet a word lives in is not content, it is where it was put.
+    ROUTINE_MIN = 3        # consistent filings before a routine exists
+    ROUTINE_SHARE = 0.6    # the top tool must own this much of the evidence
+    ROUTINE_DAYS = 180     # a filing older than this is forgotten
+    ROUTINE_MIN_LEN = 4    # shorter words name nothing on their own
+
+    def _routines_path(self):
+        return os.path.join(self.data, "routines.json")
+
+    def _routines_get(self):
+        try:
+            with open(self._routines_path()) as fh:
+                d = json.load(fh)
+        except Exception:
+            return {}
+        if not isinstance(d, dict):
+            return {}
+        r = d.get("routines")
+        return r if isinstance(r, dict) else {}
+
+    def _routines_save(self, routines):
+        d = {"version": 1, "derived": time.strftime("%Y-%m-%dT%H:%M:%S"),
+             "routines": dict(sorted((routines or {}).items()))}
+        p = self._routines_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(d, fh, indent=1, sort_keys=False)
+            fh.write("\n")
+        os.replace(tmp, p)
+
+    def _org_routines_path(self):
+        d = self._org_dir()
+        return os.path.join(d, "routines.json") if d else None
+
+    def _org_routines_get(self):
+        p = self._org_routines_path()
+        if not p:
+            return {}
+        try:
+            with open(p) as fh:
+                d = json.load(fh)
+        except Exception:
+            return {}
+        r = (d or {}).get("routines") if isinstance(d, dict) else None
+        return r if isinstance(r, dict) else {}
+
+    def _org_routines_save(self, routines):
+        p = self._org_routines_path()
+        if not p:
+            return
+        parent = os.path.dirname(p)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({"version": 1,
+                       "derived": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                       "routines": dict(sorted((routines or {}).items()))},
+                      fh, indent=1)
+            fh.write("\n")
+        os.replace(tmp, p)
+
+    def _routine_is_stale(self, entry):
+        return self._stale(entry, self.ROUTINE_DAYS)
+
+    def _route_words(self):
+        """Document words this registry already routes, so a routine cannot
+        shadow them."""
+        out = set()
+        for t in self.tools.values():
+            for w in ((t.get("nouns") or {}).get("specific") or []):
+                out.add(str(w).lower())
+        return out
+
+    def _count_filings(self, name, records, out, uid=None, today=None):
+        """Count (word -> tool) filings from one tool's records."""
+        t = self.tools.get(name) or {}
+        fields = t.get("fields") or {}
+        name_f = ("item" if "item" in fields else
+                  ("title" if "title" in fields else None))
+        if not name_f:
+            return
+        skip = self._route_words()
+        for r in records or []:
+            if not isinstance(r, dict):
+                continue
+            when = str(r.get("date") or r.get("created") or "")[:10]
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", when):
+                when = today
+            words = set(w for w in re.split(
+                r"[^a-z0-9']+", str(r.get(name_f) or "").lower()) if w)
+            for tok in words:
+                if (len(tok) < self.ROUTINE_MIN_LEN
+                        or tok in self._COPY_STOP or tok in skip
+                        or tok in self.QUALIFIERS
+                        or tok in self.CONSTITUENTS
+                        or any(ch.isdigit() for ch in tok)):
+                    continue
+                ent = out.setdefault(tok, {}).setdefault(
+                    name, {"n": 0, "last": "", "users": []})
+                ent["n"] += 1
+                if when > ent["last"]:
+                    ent["last"] = when
+                if uid and uid not in ent["users"]:
+                    ent["users"].append(uid)
+
+    def derive_routines(self):
+        """Learn where this workspace files a word, from its own records.
+
+        Three consistent filings, most of the evidence on one tool, freshness
+        inside the window, and only words long enough to name something. Words
+        the registry already routes are skipped, so a routine cannot shadow a
+        keyword or a noun: it answers only where nothing else did.
+        """
+        out = {}
+        today = time.strftime("%Y-%m-%d")
+        for name in self.tools:
+            try:
+                recs = self._load(name)
+            except Exception:
+                recs = []
+            self._count_filings(name, recs, out, today=today)
+        self._routines_save(out)
+        return out
+
+    def consolidate_routines(self):
+        """The organisation half: a word several people file the same way.
+
+        A routine crosses people only on the same floor as a phrasing word, so
+        one person's filing is never read as a group's convention, and an
+        ambiguous word is dropped rather than averaged.
+        """
+        if self._org_name() is None:
+            return {"org": None, "reason": "no org configured",
+                    "routines": 0, "written": None}
+        base = os.path.join(self.root, "users")
+        try:
+            uids = sorted(os.listdir(base))
+        except Exception:
+            uids = []
+        today = time.strftime("%Y-%m-%d")
+        out = {}
+        for uid in uids:
+            for name, t in self.tools.items():
+                ap = os.path.join(base, uid, t.get("archive") or "")
+                try:
+                    with open(ap) as fh:
+                        recs = json.load(fh)
+                except Exception:
+                    continue
+                if isinstance(recs, list):
+                    self._count_filings(name, recs, out, uid=uid, today=today)
+        keep = {}
+        for tok, per in out.items():
+            tools = {}
+            for tname, ent in per.items():
+                if (len(ent.get("users") or []) >= self.ORG_MIN_USERS
+                        and ent.get("n", 0) >= self.ORG_MIN_USES):
+                    tools[tname] = ent
+            if tools:
+                keep[tok] = tools
+        self._org_routines_save(keep)
+        return {"org": self._org_name(), "routines": len(keep),
+                "written": self._org_routines_path()}
+
+    def _routine_tool(self, toks):
+        """The tool this person files this word under, when only one tool fits.
+
+        Reached only after every keyword, noun and slip has failed, so a stated
+        tool always wins. A word needs the floor, most of its evidence on one
+        tool, freshness, and a newest filing that agrees with the majority: a
+        filing that contradicts it suspends the routine instead of being
+        averaged away. Two words implying two tools means neither is settled,
+        and the answer stays nothing.
+        """
+        implied = {}
+        for get in (self._routines_get, self._org_routines_get):
+            d = get() or {}
+            for tok in toks:
+                ent = d.get(tok)
+                if not isinstance(ent, dict) or not ent:
+                    continue
+                live = dict((t, v) for t, v in ent.items()
+                            if isinstance(v, dict)
+                            and not self._routine_is_stale(v))
+                if not live:
+                    continue
+                total = sum(int(v.get("n") or 0) for v in live.values())
+                top = max(live, key=lambda t: int(live[t].get("n") or 0))
+                n = int(live[top].get("n") or 0)
+                newest = max(sorted(live),
+                             key=lambda t: str(live[t].get("last") or ""))
+                if (n < self.ROUTINE_MIN or total <= 0
+                        or float(n) / total < self.ROUTINE_SHARE
+                        or newest != top):
+                    continue
+                implied[tok] = top
+            if implied:
+                # a person's own filing settles it; the organisation answers
+                # only for words this person has never filed
+                break
+        tools = set(implied.values())
+        return tools.pop() if len(tools) == 1 else None
+
+    def routine_report(self):
+        mine = self._routines_get()
+        return {"user": self.user, "routines": len(mine),
+                "org": self._org_name(),
+                "org_routines": len(self._org_routines_get()),
+                "words": dict(sorted(mine.items()))}
 
     def metrics(self):
         """What the organ has learned about this workspace, as counts only.
@@ -2441,6 +2662,14 @@ class ToolCtl:
                     if named:
                         hits[name] = sc
         if not hits:
+            # Nothing in the registry names a tool, which is the only place a
+            # routine may speak: where a keyword or a noun already answered, the
+            # stated vocabulary decides and a habit must not overrule it. A
+            # routine does not choose where a word goes, it remembers where it
+            # went.
+            r = self._routine_tool(toks)
+            if r:
+                return r
             return None
         top = max(hits.values())
         best = [n for n, v in hits.items() if v == top]
