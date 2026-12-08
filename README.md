@@ -1,6 +1,6 @@
 # rebar-mcp
 
-The fifteen record tools that rebar routes to, with no weights in sight.
+The sixteen record tools that rebar routes to, with no weights in sight.
 
 They used to live inside the model. That meant a tool could only be reached by
 the one process that also carried a 3M-parameter language model, a grammar
@@ -11,7 +11,7 @@ on its own:
     rebartools/capture.py           files that arrive with a request
     rebartools/rebar_access.py      who may touch what
     rebartools/rebar_window.py      time windows over records
-    rebartools/tools_registry.json  the fifteen tools, and their contract
+    rebartools/tools_registry.json  the sixteen tools, and their contract
     rebartools/paths.py             where those files are, importable before any env
     rebartools/server.py            the same contract, over MCP
 
@@ -22,7 +22,7 @@ Pure standard library. No torch, no model, no GPU.
 Three public repositories make up rebar:
 
 - [emiliano-go/rebar](https://github.com/emiliano-go/rebar): the model, the grammar, the intent decoder, the benchmarks. This package is the model whose refusals that model repairs.
-- [emiliano-go/rebar-mcp](https://github.com/emiliano-go/rebar-mcp): this one, the fifteen record tools and the MCP face of them.
+- [emiliano-go/rebar-mcp](https://github.com/emiliano-go/rebar-mcp): this one, the sixteen record tools and the MCP face of them.
 - [emiliano-go/dsh-rebar](https://github.com/emiliano-go/dsh-rebar): the harness fork whose composer carries the chips, the records drawer and the tool palette that call in here.
 
 ## Running it

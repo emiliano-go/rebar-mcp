@@ -1,7 +1,7 @@
 """The rebar record tools, as an MCP server.
 
 This package is the tool layer on its own: the record engine, its contract, the
-registry of fifteen tools and the archives they write. None of it imports the
+registry of sixteen tools and the archives they write. None of it imports the
 model, and none of it needs a GPU - which is why it lives here rather than
 inside the model that happens to route to it.
 
