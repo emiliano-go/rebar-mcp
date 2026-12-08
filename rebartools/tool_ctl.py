@@ -1423,6 +1423,20 @@ class ToolCtl:
             self._totem_mirror_event(tool, action, before, after)
         except Exception as e:
             sys.stderr.write("rebar totem event mirror failed: %s\n" % e)
+        # A tool that keeps facts in memory is mirrored here for the same
+        # reason. It used to hang off two branches of the text path, so a fact
+        # created any other way was never remembered: the store stayed empty
+        # while the facts were being taught.
+        if (self.tools.get(tool) or {}).get("totem_mirror"):
+            try:
+                if action == "create" and after:
+                    self._totem_mirror_create(tool, after)
+                elif action == "edit" and after:
+                    self._totem_mirror_update(tool, after)
+                elif action == "delete" and before:
+                    self._totem_mirror_delete(tool, before)
+            except Exception as e:
+                sys.stderr.write("rebar totem fact mirror failed: %s\n" % e)
 
     # ---------- registry API: users grow the model at runtime ----------
     # Model: tool DEFINITIONS are shared (one registry file, every user
@@ -3583,11 +3597,17 @@ class ToolCtl:
     def do_delete(self, tool, rec):
         self._authorize(tool, "delete")
         records = self._load(tool)
+        gone = next((r for r in records if r["id"] == rec["id"]), None)
         kept = [r for r in records if r["id"] != rec["id"]]
-        if len(kept) == len(records):
+        if gone is None or len(kept) == len(records):
             return False
         self._save(tool, kept)
-        self._journal(tool, "delete", rec, None)
+        # Journal the row that was removed, not the words that named it. The
+        # journal is a record of what happened, and the memory mirror needs what
+        # only the stored row knows, such as which memory it was copied to;
+        # handed the parsed fields instead, it left that memory behind and a
+        # forgotten fact kept answering.
+        self._journal(tool, "delete", gone, None)
         return True
 
     # -- session subject ---------------------------------------------
@@ -3841,7 +3861,7 @@ class ToolCtl:
         c = self._totem()
         if c is None:
             return None
-        mid = rec.get("totem_id")
+        mid = (rec or {}).get("totem_id")
         if not mid:
             return None
         try:
@@ -6843,15 +6863,11 @@ class ToolCtl:
                 self.pending = None
                 if p["action"] == "edit":
                     rec = self.do_edit(p["tool"], p["record"], p["changes"])
-                    if self.tools[p["tool"]].get("totem_mirror"):
-                        self._totem_mirror_update(p["tool"], rec)
                     return self._plan_after_write(
                         {"status": "done", "tool": p["tool"], "action": "edit",
                          "record": rec}, p)
                 if p["action"] == "delete":
                     ok = self.do_delete(p["tool"], p["record"])
-                    if ok and self.tools[p["tool"]].get("totem_mirror"):
-                        self._totem_mirror_delete(p["tool"], p["record"])
                     return self._plan_after_write(
                         {"status": "done", "tool": p["tool"],
                          "action": "delete", "record": p["record"],
@@ -6873,8 +6889,6 @@ class ToolCtl:
                                                   "tool": p["tool"],
                                                   "created": _now_iso()})
                         self._learn_save()
-                    if self.tools[p["tool"]].get("totem_mirror"):
-                        self._totem_mirror_create(p["tool"], rec)
                     return self._plan_after_write(
                         {"status": "done", "tool": p["tool"],
                          "action": "create", "record": rec}, p)
@@ -7739,8 +7753,6 @@ class ToolCtl:
                 self.pending = {"action": "create", "tool": tool, "changes": fields}
                 return {"status": "pending_confirm", "tool": tool, "action": "create"}
             rec = self.do_create(tool, dict(fields))
-            if t.get("totem_mirror"):
-                self._totem_mirror_create(tool, rec)
             return {"status": "done", "tool": tool, "action": "create", "record": rec}
 
         fields["_day_part"] = self.day_part(ident_text)
