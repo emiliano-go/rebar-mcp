@@ -175,10 +175,10 @@ QUERY_VERBS = ("what", "which", "show", "list", "when", "how much", "how many", 
 COUNT_Q = re.compile(r"\bhow many\b|\bnumber of\b|\bcount\b", re.I)
 SUM_Q = re.compile(r"\bhow much\b|\btotal\b|\bspen(?:t|d|ding)?\b|\bcost\b|"
                    r"\bworth\b", re.I)
-MIN_Q = re.compile(r"\bcheapest\b|\blowest\b|\bsmallest\b|\bminimum\b|\bmin\b",
-                   re.I)
+MIN_Q = re.compile(r"\bcheapest\b|\blowest\b|\bsmallest\b|\bminimum\b|\bmin\b|"
+                   r"\bthe least\b|\bfewest\b", re.I)
 MAX_Q = re.compile(r"\bmost expensive\b|\bhighest\b|\bbiggest\b|\blargest\b|"
-                   r"\bmaximum\b|\bmax\b|\bpriciest\b", re.I)
+                   r"\bmaximum\b|\bmax\b|\bpriciest\b|\bthe most\b", re.I)
 GROUP_Q = re.compile(r"\b(?:grouped by|group by|broken down by|breakdown by|"
                      r"by|per)\s+([a-z_]+)\b", re.I)
 # A comparison asks for two aggregates and one sentence cannot carry both, so
@@ -454,6 +454,22 @@ def subject_word(text, known):
             continue
         return tok
     return None
+
+
+ROW_NOUN_Q = re.compile(r"\b(?:which|what)\s+([a-z]{3,})\b", re.I)
+
+
+def row_noun(text):
+    """The kind of row a superlative question names, as in "which hive".
+
+    "which hive gave the most honey" asks about the honey column and names the
+    row by the column that identifies it: hive is what a row is, not a thing the
+    archive is missing. The word is only read this way when the plan already asks
+    for an extreme, because "how much did i spend on lunch" names a value to
+    filter on and has to keep doing so.
+    """
+    m = ROW_NOUN_Q.search(text or "")
+    return m.group(1).strip().lower() if m else None
 
 
 def field_named(spec, word):
@@ -6409,6 +6425,35 @@ class ToolCtl:
         if not asks_on_hand(text):
             return False
         low = (text or "").lower()
+        if re.search(r"\bhow many\b", low):
+            # "how many hives do i have" asks for the number of rows, which the
+            # archive holds and can count. "how much milk do i have" asks for an
+            # amount, which nothing here measures. One article is the whole
+            # difference between a count and a quantity, and the tool's own name
+            # cannot carry it: bees is asked about hives, and hive is not a name
+            # bees declares for itself. A count is only answered when the
+            # question names a kind of row some tool declares; "how many items do
+            # i have" names nothing in particular, and answering it from whichever
+            # store happened to route would be a wrong answer where a refusal is
+            # at least an honest one.
+            for spec in self.tools.values():
+                routes = {str(k).lower() for k in (spec.get("keywords") or [])}
+                declared = set()
+                for key in ("nouns", "strong_keywords"):
+                    val = spec.get(key) or {}
+                    if isinstance(val, dict):
+                        for names in val.values():
+                            declared.update(str(n).lower() for n in (names or []))
+                    elif isinstance(val, list):
+                        declared.update(str(n).lower() for n in val)
+                # only a record type that also routes counts: "hive" is how a
+                # person asks about bees, while "item" names a column that
+                # nothing routes on, and answering that from whichever store
+                # happened to be picked would be worse than the refusal.
+                for word in routes & declared:
+                    if re.search(r"\b%s(?:s|es)?\b" % re.escape(word), low):
+                        return False
+            return True
         for name in self.tools:
             for form in (name, name[:-1] if name.endswith("s") else name + "s"):
                 if re.search(r"\b%s\b" % re.escape(form), low):
@@ -8507,6 +8552,7 @@ class ToolCtl:
             return out
 
         fields["_day_part"] = self.day_part(ident_text)
+        early, dim = None, None
         if action == "query":
             # a question this tool cannot answer is refused before the filter
             # runs. "how much honey by hive" names a field the tool does not
@@ -8519,6 +8565,26 @@ class ToolCtl:
             if early is not None and early.get("kind") == "unsupported":
                 return {"status": "abstain", "reason": early["reason"],
                         "tool": tool, "detail": early["note"]}
+            if early is not None and early.get("kind") in ("group", "min", "max"):
+                # A word the plan already uses is the question's own dimension,
+                # not a value to filter on. "how much honey by title" groups by
+                # the title column and does not go looking for a record called
+                # title; "which hive gave the most honey" names the row in the
+                # column that identifies it. Read as subjects, each refused the
+                # question the tool was declared to answer, which is exactly what
+                # the family over an unseen tool exists to catch.
+                dim = (early.get("field") if early.get("kind") == "group"
+                       else row_noun(text))
+                if dim:
+                    fields = {k: v for k, v in fields.items()
+                              if not (isinstance(v, str)
+                                      and v.strip().lower() == dim)}
+                    nouns = fields.get("_nouns")
+                    if isinstance(nouns, dict):
+                        fields["_nouns"] = {
+                            kind: [n for n in (vals or [])
+                                   if str(n).strip().lower() != dim]
+                            for kind, vals in nouns.items()}
         mode, cands, near = self.resolve(tool, fields,
                                           query_mode=(action == "query"))
         if mode == "all" and action == "query":
@@ -8532,6 +8598,10 @@ class ToolCtl:
             # something else.
             word = (qualifier_word(text)
                     or subject_word(text, _vocabulary(t)))
+            if word and dim and word.strip().lower() == dim:
+                # the word is the column this question already uses, so it names
+                # no subject the store is missing
+                word = None
             if word and names_the_store(word, tool, t):
                 # the word names this store, so it is not a subject the store
                 # cannot find: "what is on my shopping list" was answered with
