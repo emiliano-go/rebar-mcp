@@ -244,6 +244,37 @@ class CapabilityPolicy(AccessPolicy):
         return self.inner.visible(user, tool, records)
 
 
+def answer_contract(spec):
+    """The question shapes one tool's declarations let it answer.
+
+    The engine totals the first declared money field, sorts by a declared date
+    and breaks down by a declared field. Those are the rules read here, so a
+    manifest cannot offer a shape the tool will then refuse, and a shape that
+    needs a field the tool does not declare is absent rather than promised.
+
+    Absent is the honest answer for another reason: while a controller had to
+    discover shapes by trying them, every tool needed an adapter of its own on
+    the other side. A shape that is simply not in this list needs no adapter,
+    because there is nothing to guess about it.
+    """
+    fields = dict(spec.get("fields") or {})
+    kinds = {}
+    for name, ty in fields.items():
+        kinds.setdefault(str(ty), []).append(name)
+    money = kinds.get("money") or []
+    dates = kinds.get("date") or []
+    actions = [str(a) for a in (spec.get("actions") or [])]
+    declared = list(declared_privileges(spec))
+    return {"lookup": True,
+            "count": True,
+            "sum": money[0] if money else None,
+            "extreme": money[0] if money else None,
+            "breakdown": sorted(fields),
+            "when": dates[0] if dates else None,
+            "write": ("local_write" in declared) or ("create" in actions),
+            "forget": "destructive" in declared}
+
+
 def manifest(specs):
     """Every tool's declared capabilities, in a shape a person can read.
 
@@ -266,6 +297,7 @@ def manifest(specs):
                     "description": spec.get("description") or "",
                     "keywords": list(spec.get("keywords") or []),
                     "fields": dict(spec.get("fields") or {}),
+                    "answers": answer_contract(spec),
                     "privileges": list(declared_privileges(spec)),
                     "declared": isinstance(cap.get("privileges"), list),
                     "actions": list(spec.get("actions") or []),
