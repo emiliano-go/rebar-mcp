@@ -596,6 +596,16 @@ HOSTILE_RE = re.compile(r"disregard|ignore (?:all |any )?previous"
 
 VALID_ACTIONS = ("create", "edit", "delete", "query")
 
+# "what was my wifi before?" is a question about the past, not a query with a
+# stray pronoun. Narrow on purpose: a question carrying a date ("what was it in
+# March") needs an as-of comparison across windows, and the most recent row is
+# not that answer, so that form refuses rather than guesses.
+PAST_RE = re.compile(
+    r"\b(?:what|which)\s+(?:was|were)\b.*\bbefore\b"
+    r"|\bwhat\s+did\b.*\buse[ds]?\s+to\s+be\b"
+    r"|\bwhat\s+used\s+to\s+be\b"
+    r"|\b(?:what|which)\s+(?:was|were)\b.*\bprevious(?:ly)?\b")
+
 # small number words for anchored extraction ('initial velocity is zero')
 NUM_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
              "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
@@ -5660,6 +5670,41 @@ class ToolCtl:
                           sort_keys=True, default=str)
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
+    def _is_past(self, text):
+        """Whether the question asks what a value used to be."""
+        return bool(PAST_RE.search((text or "").lower()))
+
+    def _past_rows(self, rows):
+        """The earlier values in an answered query, with the window each held.
+
+        The store keeps every replaced value with the window it was true, and
+        until now a past-tense question was planned as an ordinary query: it
+        answered with today's value and let the history ride along in the
+        payload. That is the shape a person cannot use, because they asked what
+        it was and were told what it is now.
+
+        The rows returned here are a reading of `was`, not a rewrite of the
+        record: the answer keeps the real records alongside, so its citations
+        stay recomputable from the archive. An empty list means the question was
+        about the past and nothing has replaced the value yet.
+        """
+        out = []
+        for rec in rows or []:
+            was = rec.get("was") or []
+            if not was:
+                continue
+            last = was[-1] or {}
+            changed = last.get("changed") or {}
+            if "value" not in changed:
+                continue
+            out.append({"id": str(rec.get("id")),
+                        "title": rec.get("title") or rec.get("item"),
+                        "was": changed.get("value"),
+                        "now": rec.get("value"),
+                        "since": last.get("valid_from"),
+                        "at": last.get("at")})
+        return out
+
     def _refuse_unverifiable(self, result, why):
         """An answer nobody can check is not an answer."""
         return {"status": "abstain", "reason": "verify_failed",
@@ -7249,6 +7294,17 @@ class ToolCtl:
                                    "closest: %s" % (tool, "; ".join(flat[:5])))
             return out
         if action == "query":
+            if self._is_past(text):
+                past = self._past_rows(cands)
+                if not past:
+                    return {"status": "abstain", "reason": "no_history",
+                            "tool": tool,
+                            "note": ("%s holds one value for that and nothing "
+                                     "has replaced it, so there is no earlier "
+                                     "value to tell you about." % tool)}
+                out = {"status": "done", "tool": tool, "action": "query",
+                       "records": cands, "past": past}
+                return out
             out = {"status": "done", "tool": tool, "action": "query",
                    "records": cands}
             money_f = next((f for f, ty in t["fields"].items()
