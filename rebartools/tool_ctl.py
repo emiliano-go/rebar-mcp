@@ -1,4 +1,4 @@
-"""Generic tool organ - controller-side tool routing and execution.
+"""Generic tool layer - controller-side tool routing and execution.
 
 TOOL CONTRACT (what a registry entry in tools_registry.json must declare;
 every entry is validated at load by validate_tool() - a malformed entry
@@ -64,7 +64,7 @@ from . import rebar_window
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 class _Absent(object):
-    """Stand-in for an organ this build does not carry.
+    """Stand-in for a model this build does not carry.
 
     Every attribute exists so no code path raises an AttributeError, every call
     answers with itself, and the object is falsy so an `if` on it simply does
@@ -103,17 +103,17 @@ class _Absent(object):
 
 _ABSENT = _Absent()
 
-def _organ_path():
-    """Where the organ's own modules live, when one is installed beside us.
+def _model_path():
+    """Where the model's own modules live, when one is installed beside us.
 
     This engine is standalone: records, routing, typed extraction, archives.
-    The plan compiler, the document organs, the web fetcher and the intent
-    decoder belong to the organ that routes to the tools, not to the tools. When
-    that organ is present its directory joins the path, so those lazy imports
+    The plan compiler, the document parts, the web fetcher and the intent
+    decoder belong to the model that routes to the tools, not to the tools. When
+    that model is present its directory joins the path, so those lazy imports
     resolve exactly as they did before the move; when it is not, the branches
     that need them go quiet instead of taking the engine down.
     """
-    env = os.environ.get("REBAR_ORGAN_DIR")
+    env = os.environ.get("REBAR_MODEL_DIR")
     if env and os.path.isdir(env):
         return env
     td = os.environ.get("REBAR_TOOL_DATA")
@@ -121,17 +121,17 @@ def _organ_path():
         cand = os.path.dirname(os.path.abspath(td))
         if os.path.isdir(cand):
             return cand
-    # an organ that is running us will have its own API module on the path
-    # already - that directory is the organ, whatever our own location is
+    # a model that is running us will have its own API module on the path
+    # already - that directory is the model, whatever our own location is
     for entry in sys.path:
         if entry and os.path.isfile(os.path.join(entry, "rebar_api.py")):
             return entry
     return None
 
 
-_ORGAN = _organ_path()
-if _ORGAN and _ORGAN not in sys.path:
-    sys.path.insert(0, _ORGAN)
+_MODEL_DIR = _model_path()
+if _MODEL_DIR and _MODEL_DIR not in sys.path:
+    sys.path.insert(0, _MODEL_DIR)
 
 from .paths import BUNDLED  # noqa: E402
 # tests, benches and isolated deployments point the engine at another
@@ -169,7 +169,7 @@ TAKE_OFF_RE = re.compile(r"^\s*take\s+(.+?)\s+off(?:\s+of)?\s+(.+)$",
 CONFIRM_WORDS = ("confirm", "yes", "yep", "do it", "go ahead")
 PURE_CONFIRM = {"confirm", "yes", "yep", "do it", "go ahead", "ok", "okay"}
 
-# ---------- plan organ (compose / sustain / repair / replan) ----------
+# ---------- plan model (compose / sustain / repair / replan) ----------
 # Deterministic composition over the existing single-request pipeline: a
 # compound request splits into steps, and EACH step runs through the full
 # machinery (secret scan, routing, extraction, confirm gates). The plan
@@ -202,7 +202,7 @@ PLAN_CMD = {"plan status", "whats the plan", "what is the plan",
             "continue the plan", "continue", "go on with the plan"}
 
 # ---------- tool-creation grammar (the user-facing registry API) ----------
-# A user can grow the organ from chat with ONE deterministic sentence shape;
+# A user can grow the model from chat with ONE deterministic sentence shape;
 # anything else falls through to normal routing. The pending confirm gate
 # covers both halves: creating a tool is a mutation of the shared registry,
 # removing one is too.
@@ -216,17 +216,17 @@ REMOVE_TOOL_RE = re.compile(
 
 WHAT_IS_RE = re.compile(r"\bwhat(?:'s| is| are| was| were)\b", re.I)
 
-# ---------- docs organ (durable context: answer from a folder of files) ----------
+# ---------- docs layer (durable context: answer from a folder of files) ----------
 # "read the documents in <path>" ingests a folder into an archive; from then on
-# every input is tried against the consumer QA organ (../ingest.py +
+# every input is tried against the consumer QA model (../ingest.py +
 # ../consumer_extract.py) FIRST, and its abstentions fall through to the normal
-# tool pipeline with the reason kept for the final no_tool note. The organ needs
+# tool pipeline with the reason kept for the final no_tool note. The model needs
 # numpy+sklearn, so both imports are lazy: without an ingested archive the engine
 # stays stdlib-only and every existing suite runs unchanged. The chat surface
 # carries no cwd, so paths must be absolute or ~-relative.
-# the organ's own repository root: ingest, the docs organs and the code
-# organs live there, not here
-PARENT = os.path.dirname(_ORGAN) if _ORGAN else os.path.dirname(HERE)
+# the model's own repository root: ingest, the docs layers and the code
+# parts live there, not here
+PARENT = os.path.dirname(_MODEL_DIR) if _MODEL_DIR else os.path.dirname(HERE)
 DOCS_MAX_FILES = 8000
 DOCS_MAX_BYTES = 200 * 1024 * 1024
 DOCS_DOC_EXT = {".md", ".txt", ".rst", ".csv", ".json"}
@@ -244,7 +244,7 @@ DOCS_JUNK_BASENAMES = {"search.json", "search_index.json", "sitemap.json",
 # into conflicts, so the walker never enters them.
 DOCS_SKIP_DIRS = {"node_modules", "target", "dist", "build", "__pycache__",
                   "release"}
-# ---------- jobs organ: standing orders (megaplan 432, the time gap) ----------
+# ---------- jobs model: standing orders (megaplan 432, the time gap) ----------
 # A job is a standing order confirmed ONCE: {kind, schedule, budget,
 # delivery}. Creation and cancellation pend behind the confirm gate like
 # every other mutation. The tick (run_due_jobs) executes due jobs
@@ -281,9 +281,9 @@ JOBS_REMIND_DATE_RE = re.compile(
     r"(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*([ap])?m?)?[.?!]?$", re.I)
 JOBS_MAX_PER_USER = 25  # standing orders are cheap, not unbounded
 
-# ---------- learn organ: the system asks when it does not know ----------
+# ---------- learn model: the system asks when it does not know ----------
 # Unknown entity in a create ("with the tech team", "olive oil") -> the
-# organ ASKS what it is instead of silently dropping the who or refusing;
+# model ASKS what it is instead of silently dropping the who or refusing;
 # the answer becomes a persistent per-user mapping (alias or learned
 # phrase), and the original request re-runs through every gate. The
 # learn store is data, never weights (2-bit law).
@@ -310,7 +310,7 @@ LEARN_DECLINE = {"wait", "no", "never mind", "nevermind", "cancel", "stop",
                  "later", "not yet", "not now", "wait a moment"}
 
 # Create hardening (args battery, 07/12/26). A create that would store
-# nothing for a field the organ depends on is a fabricated record: an
+# nothing for a field the model depends on is a fabricated record: an
 # expense without an amount, a meeting without a when. Refuse; the
 # intent decoder may repair the phrasing but can never invent the value.
 REQ_FIELDS = {"expenses": ["amount"], "meetings": ["date", "time"],
@@ -376,7 +376,7 @@ DOCS_SUMMARY_RE = re.compile(
     r"[^.?!]*[.?!]?\s*$", re.I)
 # web lookup: EXPLICIT phrasing only - a plain question must never
 # silently leave the machine (privacy is routing policy, not a
-# promise). Only these shapes reach the network organ.
+# promise). Only these shapes reach the network model.
 WEB_RE = re.compile(
     r"\b(?:search|check|find)\s+(?:the\s+|on\s+the\s+|in\s+the\s+)?"
     r"(?:web|internet|net|online)\s+(?:for\s+|about\s+|on\s+)?(.+?)\s*"
@@ -387,7 +387,7 @@ WEB_RE = re.compile(
     r"|\b(?:web|internet)\s*search\s*(?:for\s+)?(.+?)\s*[.?!]*$"
     r"|\bgoogle\s+(.+?)\s*[.?!]*$", re.I)
 
-# ---------- help/status organ (onboarding: teach by canonical example) ----------
+# ---------- help/status model (onboarding: teach by canonical example) ----------
 # Anchored phrases only: "help me move the piano" and "what do you know
 # about the warranty" are real requests and must route normally. The card
 # teaches by example (the only grammar this machine understands); status
@@ -575,7 +575,7 @@ def validate_tool(t, data_dir):
                             % (a, VALID_ACTIONS))
     # contract v2: per-tool verb overrides ("verbs": {"create": [...]}).
     # Call-shaped tools declare their own vocabulary; it never leaks into
-    # the organ-wide CRUD verbs
+    # the model-wide CRUD verbs
     if "verbs" in t:
         if not isinstance(t["verbs"], dict) or not t["verbs"]:
             errs.append("verbs must be a non-empty object of "
@@ -863,11 +863,11 @@ class ToolCtl:
         self.tools = {t["name"]: t for t in self.registry["tools"]}
         self._dkw = None  # distinctive-keyword cache (route v2)
         self.pending = None
-        # one shared organ serves concurrent HTTP turns: every state
+        # one shared model serves concurrent HTTP turns: every state
         # transition (pendings, journals, archives) is serialized so two
         # parallel requests can never interleave a read-modify-write
         self._lock = threading.RLock()
-        self.docs = None        # loaded document archive (see docs organ)
+        self.docs = None        # loaded document archive (see docs layer)
         self._docs_note = None  # last docs abstain reason, for the no_tool note
         self._docs_last = None  # last docs-answered question, for depth follow-ups
         self._docs_topic = None  # bare subject of that question, for "diagram it"
@@ -885,7 +885,7 @@ class ToolCtl:
         self._gram_cache = None    # registry grammar tokens for _copy_ok
         self.docs_shown = []    # terms already answered this session - the
         # ask-back never re-proposes one, so R104 -> R099 -> R104 ping-pong dies
-        self.plan = None        # active plan (see plan organ); persisted at
+        self.plan = None        # active plan (see plan model); persisted at
         # <data>/plan.json per user so a plan survives restarts (sustain)
         self._in_plan = False   # step-execution guard: a plan step runs the
         # pipeline with the plan layer disabled - no nested plan detection
@@ -901,7 +901,7 @@ class ToolCtl:
 
     def _settings_path(self):
         # workspace-scoped: a test instance (isolated data root) never
-        # inherits the choices of the live organ, and the switch travels
+        # inherits the choices of the live model, and the switch travels
         # with the user's records
         return os.environ.get("REBAR_SETTINGS_FILE") or os.path.join(
             self.data, "settings.json")
@@ -994,7 +994,7 @@ class ToolCtl:
     def _authorize(self, tool, action, kind="tool", **ctx):
         """Raise AccessDenied when the policy refuses this capability.
         kind='tool' mutations are the data writes; 'admin' covers the
-        shared registry; 'docs' covers the archive organ."""
+        shared registry; 'docs' covers the archive model."""
         req = {"kind": kind, "tool": tool, "action": action,
                "mutation": action in ("create", "edit", "delete",
                                       "register_tool", "unregister_tool",
@@ -1032,7 +1032,7 @@ class ToolCtl:
             fh.write(json.dumps({"tool": tool, "action": action,
                                  "before": before, "after": after}) + "\n")
 
-    # ---------- registry API: users grow the organ at runtime ----------
+    # ---------- registry API: users grow the model at runtime ----------
     # Model: tool DEFINITIONS are shared (one registry file, every user
     # routes on them), tool DATA is isolated (users/<uid>/<archive>). A
     # registered tool reaches every workspace on its next start; the
@@ -1992,7 +1992,7 @@ class ToolCtl:
         # positional fill (call tools only): unfilled anchored NUMBER
         # fields take the unclaimed numbers in appearance order ("gcd of
         # 12 and 18" -> num1=12, num2=18) - the declaration order is the
-        # position. Organ CRUD tools never declare verbs, so they stay
+        # position. Model CRUD tools never declare verbs, so they stay
         # strictly named-field
         if t.get("verbs"):
             todo = [f for f, fty in t["fields"].items()
@@ -2258,7 +2258,7 @@ class ToolCtl:
         return True
 
     # -- session subject ---------------------------------------------
-    # The organ is single-turn: it never reads the messages array, so
+    # The model is single-turn: it never reads the messages array, so
     # "it" / "that" has no referent unless this session remembers the
     # record the previous turn touched. One rule: the last record any
     # mutation resolved stands in for the pronoun.
@@ -2437,9 +2437,9 @@ class ToolCtl:
         return {"status": "done", "tool": tool, "action": "query",
                 "records": out, "source": "totem"}
 
-    # ---------- docs organ: folder -> archive -> consumer QA ----------
+    # ---------- docs layer: folder -> archive -> consumer QA ----------
 
-    # ---------- plan organ ----------
+    # ---------- plan model ----------
     def _plan_path(self):
         return os.path.join(self.data, "plan.json")
 
@@ -2468,7 +2468,7 @@ class ToolCtl:
 
     def _plan_turn(self, text, low):
         """Plan-layer entry point inside _handle. Returns a response dict
-        when the plan organ owns this turn, None to fall through."""
+        when the plan model owns this turn, None to fall through."""
         p = self.plan
         if p is not None:
             # a step left in 'confirm' with no pending gate means the
@@ -2618,7 +2618,7 @@ class ToolCtl:
         rest = m.group(4).strip()
         if RE_ISO.search(rest) or re.search(r"\b\d{1,2}/\d{1,2}/\d{2}\b", rest):
             return None
-        # the event must be something the organ can look up on its own
+        # the event must be something the model can look up on its own
         if self.route("when is " + rest) is None:
             return None
         return ["when is " + rest, text]
@@ -2708,7 +2708,7 @@ class ToolCtl:
     def _plan_conditional(self, text):
         """'if <condition>, (then) <action>' - resolved at parse time.
 
-        The condition is evaluated READ-ONLY through the organ; a
+        The condition is evaluated READ-ONLY through the model; a
         write-shaped condition is refused before it ever runs. The user
         sees the RESOLVED plan (with evidence), a false condition is an
         honest no-op with the evidence, and an unanswerable condition
@@ -3007,14 +3007,14 @@ class ToolCtl:
                 consumer_extract = _ABSENT
             if ingest is _ABSENT:
                 # say what is actually wrong: a bare tool server has no docs
-                # organ, and "no readable files" would blame the user's folder
+                # model, and "no readable files" would blame the user's folder
                 raise RuntimeError(
-                    "the docs organ is not importable from %s - this build "
+                    "the docs layer is not importable from %s - this build "
                     "carries records only" % PARENT)
             return ingest, consumer_extract
         except Exception as e:
             raise RuntimeError(
-                "docs organ unavailable (%s); the server needs the venv python "
+                "docs layer unavailable (%s); the server needs the venv python "
                 "with numpy+sklearn" % e) from e
 
     def _docs_collect(self, path, everything=False):
@@ -3136,8 +3136,8 @@ class ToolCtl:
 
     # ---------- received files (harness uploads) ----------
     # The harness stages an upload on local disk (a verbatim read-only
-    # copy) and hands the organ its path. Filing it into the documents
-    # tree makes it searchable by the archive organ; "save this with
+    # copy) and hands the model its path. Filing it into the documents
+    # tree makes it searchable by the archive model; "save this with
     # the Xs" then moves it where its siblings live.
 
     def _docs_tree(self):
@@ -3338,7 +3338,7 @@ class ToolCtl:
             hits = res[3] if len(res) > 3 else []
         except Exception as e:
             return {"status": "abstain", "reason": "no_tool",
-                    "detail": "web organ error: %s" % e, "tool": "web",
+                    "detail": "web model error: %s" % e, "tool": "web",
                     "action": "query"}
         if st != "answer":
             return {"status": "abstain", "reason": "no_tool",
@@ -3425,12 +3425,12 @@ class ToolCtl:
                                             depth=depth)
         except Exception as e:
             sys.stderr.write("rebar docs answer failed: %s\n" % e)
-            self._docs_note = "docs organ error: %s" % e
+            self._docs_note = "docs layer error: %s" % e
             return None
         if status == "abstain":
             self._docs_note = value
             # a list request ("list all Z series rules") is unambiguous - the
-            # docs organ owns it; falling through to a "list" keyword of the
+            # docs layer owns it; falling through to a "list" keyword of the
             # shopping tool would answer the wrong question
             try:
                 if ce.q_list(q):
@@ -3455,7 +3455,7 @@ class ToolCtl:
         self.docs_cta = None
         # record every ident this question touched as shown: a later ask-back
         # proposing one of them is a loop, and gets stripped from the answer.
-        # the SAME repair the organ applies to the question ("R 104" -> R104)
+        # the SAME repair the model applies to the question ("R 104" -> R104)
         # must apply here, or a spaced ident records nothing and the loop
         # breaker goes blind
         nq = " ".join(q.split())
@@ -3592,7 +3592,7 @@ class ToolCtl:
         subject becomes a mermaid outline (topic -> its sentences). An
         anaphor tail ("make a diagram explaining it") diagrams the last
         answered topic; no topic, no match, or a thin extract is an honest
-        abstain - the organ never invents diagram content."""
+        abstain - the model never invents diagram content."""
         m = DIAGRAM_CMD.search(text)
         if not m:
             return None
@@ -3620,7 +3620,7 @@ class ToolCtl:
             return {"status": "abstain", "reason": "no_tool",
                     "detail": "documents say: no grounded extract for %s"
                               % subject}
-        # the raw span text, not the organ's formatted whatis answer
+        # the raw span text, not the model's formatted whatis answer
         # (that one carries a title line, meta and bullets - sentences of
         # THAT would be markdown fragments, not archive sentences)
         raw = span[0] if isinstance(span, tuple) else (
@@ -3647,11 +3647,11 @@ class ToolCtl:
         return {"status": "done", "tool": "docs", "action": "diagram",
                 "subject": subject, "value": "\n".join(lines), "source": src}
 
-    # ---------- help/status organ (onboarding) ----------
+    # ---------- help/status model (onboarding) ----------
 
     def _help_card(self):
         """Capability card, taught by canonical example. Data-driven where
-        the data exists (the registry tool list); the organs that live
+        the data exists (the registry tool list); the parts that live
         outside the registry are listed by their own grammar."""
         names = [t["name"] for t in self.registry["tools"]]
         card = [
@@ -3775,7 +3775,7 @@ class ToolCtl:
         norm = re.sub(r"\s+", " ", norm).strip()
         return reg.get(norm)
 
-    # ---------- jobs organ: standing orders ----------
+    # ---------- jobs model: standing orders ----------
     def _jobs_path(self):
         return os.path.join(self.data, "jobs.json")
 
@@ -3873,7 +3873,7 @@ class ToolCtl:
             return self._jobs_pend({
                 "kind": "remind", "note": note, "schedule": sched})
         # "what jobs did I apply to" is the applications tracker (the jobs
-        # tool), not the standing-jobs organ: application phrasing falls
+        # tool), not the standing-jobs model: application phrasing falls
         # through to normal routing
         if JOBS_LIST_RE.match(s) and not re.search(r"\bappl(?:y|ied|ies|ication\w*)\b", s):
             # the jobs.json archive also holds job-APPLICATION records
@@ -4094,7 +4094,7 @@ class ToolCtl:
         return {"status": "done", "tool": "jobs", "action": "tick",
                 "runs": out}
 
-    # ---------- learn organ ----------
+    # ---------- learn model ----------
     def _learn_path(self):
         return os.path.join(self.data, "learn.json")
 
@@ -4625,7 +4625,7 @@ class ToolCtl:
         # decision events ride on the response as "fallback_trace"; the
         # API keeps the last one so "why" can show the full path: what
         # the doorman refused, what the decoder proposed, what the
-        # gates said. The organ's thinking is inspectable, not hidden.
+        # gates said. The model's thinking is inspectable, not hidden.
         trace = _LiveTrace(self._on_event)
         if self._in_fallback:
             return r
@@ -4965,7 +4965,7 @@ class ToolCtl:
         if pure_confirm(text):
             return {"status": "abstain", "reason": "nothing_pending"}
 
-        # 1.7 learn-organ resolution: taught aliases rewrite the text
+        # 1.7 learn-model resolution: taught aliases rewrite the text
         #     before parsing ("with the tech team" -> "with the
         #     development department"). Paths are never rewritten. The
         #     raw text is kept: teach/query/forget grammar must see the
@@ -4977,14 +4977,14 @@ class ToolCtl:
             low = text.lower().strip()
 
         # 1.75 session subject: a pronoun edit/delete ("move it to Monday")
-        #      inherits the record the last turn touched, because the organ
+        #      inherits the record the last turn touched, because the model
         #      never reads the conversation history
         _rt = self._resolve_anaphor(text)
         if _rt != text:
             text = _rt
             low = text.lower().strip()
 
-        # 1.8 help/status organ: onboarding and state, anchored phrases
+        # 1.8 help/status model: onboarding and state, anchored phrases
         #     only. The card teaches by canonical example - the one
         #     grammar this machine reliably parses. Status reports what
         #     is actually loaded; both are display, never action, and
@@ -5003,7 +5003,7 @@ class ToolCtl:
         if st:
             return {"status": "smalltalk", "reply": st}
 
-        # 2.2 web lookup organ: EXPLICIT web phrasing only ("search the
+        # 2.2 web lookup model: EXPLICIT web phrasing only ("search the
         #     web for X", "google X", "find X online"). A plain question
         #     never leaves the machine. The fetch goes through the local
         #     SearXNG proxy; the answer is an extractive condensation
@@ -5013,7 +5013,7 @@ class ToolCtl:
             if r is not None:
                 return r
 
-        # 2.5 plan organ: plan commands, repair amendments and composition
+        # 2.5 plan model: plan commands, repair amendments and composition
         #     (explicit sequencing or an implicit date-offset lookup) are
         #     owned here. Steps execute through _handle with the plan layer
         #     disabled, so each step passes the same gates a single request
@@ -5023,23 +5023,23 @@ class ToolCtl:
             if pc is not None:
                 return pc
 
-        # 3. docs organ: ingest/forget commands manage the archive; once an
-        #     archive is loaded the consumer QA organ answers FIRST and its
+        # 3. docs layer: ingest/forget commands manage the archive; once an
+        #     archive is loaded the consumer QA model answers FIRST and its
         #     abstains fall through to the checks below, with the reason kept
         #     for the final no_tool note. It runs BEFORE the unsupported list
-        #     because "find the document..." now has an owner (the organ);
+        #     because "find the document..." now has an owner (the model);
         #     genuinely unsupported verbs ("summarize...", "rewrite...") still
-        #     abstain there after the organ declines them.
+        #     abstain there after the model declines them.
         self._docs_note = None
         dc = self._docs_command(text, low)
         if dc is not None:
             return dc
-        # 3.5z plan organ (rebar_plan): the reasoning layer - a plan block
+        # 3.5z plan model (rebar_plan): the reasoning layer - a plan block
         #     is pseudocode whose lines are component declarations; each
-        #     resolves deterministically through the organs below or is
+        #     resolves deterministically through the parts below or is
         #     recorded as UNRESOLVED, never guessed. Checked FIRST so a
         #     plan whose body mentions 'scaffold ...' is not captured by
-        #     the single-phrase organs; requires the 'end' line so plain
+        #     the single-phrase parts; requires the 'end' line so plain
         #     sentences never land here.
         try:
             import rebar_plan
@@ -5113,7 +5113,7 @@ class ToolCtl:
             _chain.finalize()
             if pl is not None:
                 return pl
-        # 3.5a skeleton organ: "generate X from Y [renaming a to b]" is
+        # 3.5a skeleton layer: "generate X from Y [renaming a to b]" is
         #     deterministic copy+rename over the loaded archive - every
         #     output byte is copied from the template or explicitly
         #     substituted; nothing is freely generated. Needs an archive
@@ -5149,7 +5149,7 @@ class ToolCtl:
                 sk = skeleton.generate(self.docs["files"], text)
             if sk is not None:
                 return sk
-        # 3.5b-pr organ (rebar-pr): PR assistance and maintainer triage over
+        # 3.5b-pr model (rebar-pr): PR assistance and maintainer triage over
         #     the repository behind the loaded archive. git is READ-ONLY
         #     here (diff/status/show/ls-files/rev-parse only - never any
         #     write, stage, commit or checkout): 'what changed [since
@@ -5177,7 +5177,7 @@ class ToolCtl:
         #     the module structure as the parser sees it (docstring,
         #     imports, classes with methods, functions with spans). Every
         #     line comes from the AST; non-file-shaped targets fall
-        #     through to the docs organ unchanged.
+        #     through to the docs layer unchanged.
         if rebar_code.OUTLINE_RE.search(text):
             _ot = rebar_code.OUTLINE_RE.search(text).group(1)
             _ofileish = ("." in _ot or "/" in _ot)
@@ -5193,7 +5193,7 @@ class ToolCtl:
         #     'what broke'/'run the tests'/'debug' (debugging, 63.8%),
         #     'docstring coverage' (docs writing, 51.1%). Security
         #     review mode ('review X for security', 34.6% use / highest
-        #     growth) rides the review organ. git stays read-only;
+        #     growth) rides the review layer. git stays read-only;
         #     nothing writes to the repository.
         try:
             import rebar_dev
@@ -5216,7 +5216,7 @@ class ToolCtl:
                 if self.docs is not None else None)
             if dev is not None:
                 return dev
-        # 3.5b review organ (rebar-code): 'review <file>' / 'lint <file>' /
+        # 3.5b review layer (rebar-code): 'review <file>' / 'lint <file>' /
         #     'review the app' - ruff + pyflakes + node --check + structural
         #     AST checks. Findings are engine-emitted only, ranked
         #     deterministically; an unresolvable target falls through to
@@ -5260,7 +5260,7 @@ class ToolCtl:
                     return d
 
         # 3.5b registry API: "create a tool called ..." / "remove the X
-        #     tool" grow the organ itself. Both pend behind the confirm
+        #     tool" grow the model itself. Both pend behind the confirm
         #     gate - the shared registry is engine state, and its
         #     mutations are the biggest deal the engine can do.
         mct = CREATE_TOOL_RE.match(text.strip())
@@ -5288,7 +5288,7 @@ class ToolCtl:
                             "Its records and journal stay on disk. Reply "
                             "confirm to remove." % name}
 
-        # 3.5c jobs organ: standing orders - "schedule a daily digest at
+        # 3.5c jobs model: standing orders - "schedule a daily digest at
         #     8am", "remind me to X at 6pm", "list my jobs", "cancel job
         #     j2". Creation and cancellation pend behind the confirm gate
         #     (they mutate a standing authorization); the grammars are
@@ -5299,7 +5299,7 @@ class ToolCtl:
         if jc is not None:
             return jc
 
-        # 3.5d learn organ: direct teach ("tech team means the
+        # 3.5d learn model: direct teach ("tech team means the
         #     development department"), alias queries and forgets. The
         #     ask-on-unknown flow pends alias_teach and is answered in
         #     the pending gate.
@@ -5307,7 +5307,7 @@ class ToolCtl:
         if lr is not None:
             return lr
 
-        # 3.5 unsupported phrasings (organs that do not exist own these)
+        # 3.5 unsupported phrasings (parts that do not exist own these)
         if _has_word(low, UNSUPPORTED):
             return {"status": "abstain", "reason": "unsupported"}
 
@@ -5387,7 +5387,7 @@ class ToolCtl:
         # 4.5 contract v2: per-tool verb overrides. A tool declaring
         # "verbs": {"create": [...]} classifies on its OWN vocabulary -
         # BFCL-style call verbs (calculate, find, get, ...) work without
-        # teaching the organ to create on "find my keys". Question-shaped
+        # teaching the model to create on "find my keys". Question-shaped
         # texts never reach here: relevance between a call and a
         # lookalike chit-chat question is semantic, and the syntactic
         # layer must refuse rather than guess (the decoder owns that gap)
@@ -5436,7 +5436,7 @@ class ToolCtl:
         fields = self.extract(ident_text, tool)
         if t.get("verbs"):
             # trained slot extractor (copy-only spans) may fill anchored
-            # fields the deterministic parsers missed. Personal organ
+            # fields the deterministic parsers missed. Personal model
             # tools never carry "verbs", so this cannot touch them and
             # the battery's precision surface is unchanged by design.
             fields = self._slot_fill(tool, ident_text, fields)
@@ -5448,7 +5448,7 @@ class ToolCtl:
                 return {"status": "abstain", "reason": "secret_refused",
                         "tool": tool,
                         "note": "secrets are never stored; nothing was saved"}
-            # learn organ, who slot: an unknown "with X" entity is not
+            # learn model, who slot: an unknown "with X" entity is not
             # silently dropped - a taught phrase fills the who, an
             # unknown one ASKS before creating a nameless record
             if "who" in t["fields"] and not fields.get("who"):
@@ -5606,7 +5606,7 @@ class ToolCtl:
             if name_f and not fields.get(name_f) \
                     and not nouns.get("specific") \
                     and not gen_ok and not who_ok:
-                # learn organ: a taught phrase fills the name directly
+                # learn model: a taught phrase fills the name directly
                 known = self._learned_in(text)
                 if known:
                     fields[name_f] = known

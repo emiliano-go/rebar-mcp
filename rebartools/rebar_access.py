@@ -1,6 +1,6 @@
-"""The access-control abstraction for the REBAR tool organ (07/12/26).
+"""The access-control abstraction for the REBAR tool layer (07/12/26).
 
-The organ ENFORCES; the harness DECIDES. A policy is any object with:
+The model ENFORCES; the harness DECIDES. A policy is any object with:
 
     allowed(user, req) -> (ok, note)
         req = {"kind", "tool", "action", "mutation",
@@ -23,9 +23,9 @@ Safety doctrine:
   (workspaces are already per-user isolated; every suite tests it).
 - deny wins: in the declarative policy, deny beats allow, and a user
   who has any allow rule needs an explicit allow for everything else.
-- enforcement lives at the organ's choke points - do_create/do_edit/
+- enforcement lives at the model's choke points - do_create/do_edit/
   do_delete, resolve() and every read path, the registry admin, the
-  docs organ - so chat, MCP, the intent-decoder replay and plan steps
+  docs layer - so chat, MCP, the intent-decoder replay and plan steps
   all pass the same gate. No surface bypasses the policy.
 - a denial never leaks: responses name the capability, not the data.
 """

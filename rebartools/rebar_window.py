@@ -31,7 +31,7 @@ def settings_path(data_root=None):
     """The settings file this process should read.
 
     REBAR_SETTINGS_FILE wins outright so an isolated test never inherits the
-    live organ's choices; otherwise the file sits in the data root.
+    live model's choices; otherwise the file sits in the data root.
     """
     override = os.environ.get("REBAR_SETTINGS_FILE")
     if override:

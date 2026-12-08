@@ -3,7 +3,7 @@
 This package is the tool layer on its own: the record engine, its contract, the
 registry of fifteen tools and the archives they write. None of it imports the
 model, and none of it needs a GPU - which is why it lives here rather than
-inside the organ that happens to route to it.
+inside the model that happens to route to it.
 
 Two entry points:
 
@@ -11,7 +11,7 @@ Two entry points:
     python -m rebartools.server --list     # the tool list, for inspection
 
 The wire is JSON-RPC 2.0 over newline-delimited JSON, which is what MCP's stdio
-transport is. One MCP tool is exposed per organ tool, with an `action` argument
+transport is. One MCP tool is exposed per model tool, with an `action` argument
 and the tool's own typed fields, so a client never has to know a particular
 tool's shape to use it.
 """
@@ -43,7 +43,7 @@ def _controller(data=None):
 
 
 def mcp_tools(ctrl):
-    """One MCP tool per organ tool: an action plus that tool's typed fields."""
+    """One MCP tool per model tool: an action plus that tool's typed fields."""
     out = []
     for name in sorted(getattr(ctrl, "tools", {})):
         spec = ctrl.tools[name]
@@ -69,7 +69,7 @@ def mcp_tools(ctrl):
 
 
 # The phrasing each tool is known to accept, filled from the call's own fields.
-# These are the same shapes the organ's battery tests, so a structured call
+# These are the same shapes the model's battery tests, so a structured call
 # lands on a sentence the engine has been measured against. A tool with no
 # template here is not guessed at: it refuses and asks for `text`.
 # The lead is the sentence's skeleton: every placeholder in it is required, and

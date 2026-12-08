@@ -1,8 +1,8 @@
 # rebar-mcp
 
-The fifteen record tools that rebar routes to, with no model in sight.
+The fifteen record tools that rebar routes to, with no weights in sight.
 
-They used to live inside the organ. That meant a tool could only be reached by
+They used to live inside the model. That meant a tool could only be reached by
 the one process that also carried a 3M-parameter language model, a grammar
 compiler and a GPU dependency it never used. This repository is the tool layer
 on its own:
@@ -21,7 +21,7 @@ Pure standard library. No torch, no model, no GPU.
 
 Three public repositories make up rebar:
 
-- [emiliano-go/rebar](https://github.com/emiliano-go/rebar): the model, the grammar, the intent decoder, the benchmarks. This package is the organ whose refusals that model repairs.
+- [emiliano-go/rebar](https://github.com/emiliano-go/rebar): the model, the grammar, the intent decoder, the benchmarks. This package is the model whose refusals that model repairs.
 - [emiliano-go/rebar-mcp](https://github.com/emiliano-go/rebar-mcp): this one, the fifteen record tools and the MCP face of them.
 - [emiliano-go/dsh-rebar](https://github.com/emiliano-go/dsh-rebar): the harness fork whose composer carries the chips, the records drawer and the tool palette that call in here.
 
@@ -32,7 +32,7 @@ Three public repositories make up rebar:
     python -m rebartools.server --selftest    # create and read one record
     python -m rebartools.server               # MCP over stdio
 
-One MCP tool is exposed per organ tool, with an `action` argument and the
+One MCP tool is exposed per model tool, with an `action` argument and the
 tool's own typed fields, so a client never has to know a particular tool's
 shape to use it:
 
@@ -83,7 +83,7 @@ cases that need a path without that side effect.
 Nothing is unrestricted. The shipped default lives in code, as
 `mcp_client.DEFAULT_ALLOW`: read-shaped name globs (`*_read*`, `*_list*`,
 `*_search*`, `*_get*`, `*_find*`, `*_stat*`, `*_info*`, `*_status*` and their
-kin). On top of that list the organ admits any function whose **name, description
+kin). On top of that list the model admits any function whose **name, description
 and required arguments all carry no verb of change** (`MUTATING_WORDS`,
 `MUTATING_ARGS`, `_writes_by_schema`), so a harmless function is reachable
 without being named - `wait`, `weather`, `ask` - while a quiet-looking name
@@ -102,7 +102,7 @@ grant of access:
 
     {"mcp_harmless": ["sql_reader"]}
 
-`mcp_allow` in the organ's `settings.json`, or `REBAR_MCP_ALLOW`, replaces the
+`mcp_allow` in the model's `settings.json`, or `REBAR_MCP_ALLOW`, replaces the
 default with an explicit list of name globs:
 
     {"mcp_allow": ["filesystem_*", "get_current_time"]}
@@ -114,12 +114,12 @@ so instead of leaving the catalogue looking broken:
 
     mcp: 32 harness tools offered, 3 permitted by policy
 
-The organ also keeps its own record tools ahead of a foreign catalogue, so a
+The model also keeps its own record tools ahead of a foreign catalogue, so a
 shopping request is never answered by a file reader that merely shares a word
 with it.
 
-The switch that lets the organ see a harness catalogue at all is
-`REBAR_MCP_TOOLS=1` in the organ's unit.
+The switch that lets the model see a harness catalogue at all is
+`REBAR_MCP_TOOLS=1` in the model's unit.
 
 ## What a create records
 
@@ -144,7 +144,7 @@ real ambiguity:
 - **a dead end** - the create cannot name a record at all because the name is
   unknown, and the words are a slip from a name that IS on the list (`olive
   coil`). When the intent decoder has a repair it owns that; when it has none,
-  the organ asks instead of refusing with nothing;
+  the model asks instead of refusing with nothing;
 - **a repair that disagrees with the only candidate** - the words are one slip
   from exactly one name on the list and the repair lands somewhere else, as
   `olive coil` repaired to `add oil` would. Two plausible answers with no
