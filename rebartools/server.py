@@ -58,10 +58,13 @@ def mcp_tools(ctrl):
         actions = ", ".join(spec.get("actions") or ["create"])
         name_field = next((f for f, t in (spec.get("fields") or {}).items()
                            if t == "keyword"), "its name")
+        # the tool says what it is for; the fallback only fills in for a spec
+        # written before descriptions were declared
+        head = spec.get("description") or name.replace("_", " ")
         out.append({
             "name": name,
-            "description": "%s. Actions: %s. A create needs %s."
-                           % (name.replace("_", " "), actions, name_field),
+            "description": "%s Actions: %s. A create needs %s."
+                           % (head, actions, name_field),
             "inputSchema": {"type": "object", "required": ["action"],
                             "properties": props},
         })
