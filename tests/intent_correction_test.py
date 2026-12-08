@@ -28,10 +28,12 @@ def gate(name, cond, note=""):
         fails += 1
 
 
-# a fresh install: one word that two tools each have a claim on
+# a fresh install: one word that two tools each have a claim on, asked about as
+# a price. What the owner has in the cupboard is a different question and is
+# refused by name, so a lesson must not be built on it
 ctl = tool_ctl.ToolCtl(user="probe", data=DATA)
 ctl.handle("Remember that my coffee is dark")
-asked = "how much milk do i have"
+asked = "how much did i buy milk for"
 before = ctl.handle(asked)
 gate("the question misroutes before any correction",
      before.get("tool") == "shopping", before.get("tool"))
@@ -52,6 +54,21 @@ gate("the correction re-answers the question from the tool it named",
 gate("it changes no stored record: a correction of intent writes no row",
      ctl._read("expenses") == [] and len(ctl._read("facts")) == 1,
      (ctl._read("expenses"), len(ctl._read("facts"))))
+
+# a correction changes which tool answers a question; it cannot give a tool a
+# capability it does not have. The owner may believe the ledger tracks what is
+# in the cupboard, and if that were recorded the system would answer "what do i
+# have" with "what did i spend" on every rewording of it
+stock_before = len(ctl._corrections_get() or [])
+ctl.handle("how much milk do i have")
+refused = ctl.handle("no, that's the expenses tool")
+gate("a correction of an on-hand question is refused by name",
+     refused.get("status") == "abstain" and refused.get("reason") == "no_stock"
+     and "on hand" in (refused.get("advice") or ""),
+     (refused.get("status"), refused.get("reason")))
+gate("and nothing is learned from it",
+     len(ctl._corrections_get() or []) == stock_before,
+     len(ctl._corrections_get() or []))
 gate("a subject no row holds is refused, not totalled, when the tool is forced",
      cor.get("status") == "abstain" and cor.get("reason") == "no_record"
      and cor.get("sum") is None and "milk" in (cor.get("advice") or ""),
@@ -111,7 +128,7 @@ forms = {
 seen = {}
 for sentence, want in forms.items():
     c2 = tool_ctl.ToolCtl(user="probe", data=tempfile.mkdtemp(prefix="ic3_"))
-    c2.handle("how much milk do i have")
+    c2.handle("how much did i buy milk for")
     r2 = c2.handle(sentence)
     seen[sentence] = (r2.get("correction") or {}).get("tool") or r2.get("tool")
 gate("each phrasing a person uses reaches the same tool",

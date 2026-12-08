@@ -246,6 +246,58 @@ last next previous past first biggest largest highest lowest
 cheapest priciest smallest maximum minimum
 """.split())
 
+# Three questions sound alike and are not the same question: what the owner
+# needs to buy (a list), what they have on hand (stock), and what they spent
+# (history). A shopping list holds the first, a ledger holds the third, and
+# nothing here holds the second. Answering one with another is not a wording
+# mistake, so an on-hand question is refused by name and never served the
+# nearest number.
+ON_HAND_Q = re.compile(
+    r"(?:how (?:much|many)\b[^?]{0,40}\b(?:do|does) i have"
+    r"|how (?:much|many)\b[^?]{0,40}\bis left"
+    r"|how (?:much|many)\b[^?]{0,40}\bare left"
+    r"|what (?:do|have) i (?:got|have)(?: left| remaining| in stock"
+    r"| in the \w+)?"
+    r"|(?:do|have) i (?:got|have) (?:any )?[^?]{2,40} left)",
+    re.I)
+
+# the words that say which of the three a sentence is about. A purchase, a
+# spend or a change is not a question about the fridge.
+NOT_ON_HAND_WORDS = re.compile(
+    r"\b(?:spend|spent|spending|pay|paid|cost|costs|buy|bought|purchase"
+    r"|order|add|put|need|needed|should|want|delete|remove|change)\b", re.I)
+
+NO_STOCK_ADVICE = (
+    "nothing here records what you have on hand. A shopping list records what "
+    "you need to buy and expenses record what you spent, and neither is the "
+    "same question as what is in the cupboard. Say it as a fact ('remember "
+    "that I have two litres of milk') and I will keep it, or point me at a "
+    "stock system and I will ask that instead.")
+
+
+def asks_on_hand(text):
+    """Whether a question asks what is on hand, not what to buy or what was spent.
+
+    "how much milk do i have" and "how much milk is left" are questions about a
+    fridge. A sentence carrying a purchase, a spend or a change is not one of
+    these, because those words say which of the three it is about.
+    """
+    low = (text or "").lower()
+    if not ON_HAND_Q.search(low):
+        return False
+    return not NOT_ON_HAND_WORDS.search(low)
+
+
+def declares_stock(spec):
+    """Whether a tool says it tracks what the owner has on hand.
+
+    No tool in this registry declares it. The key exists so a stock connector
+    declares itself instead of being inferred from a noun it shares with the
+    shopping list, which is how "how much milk do i have" came to be answered
+    with a spending total.
+    """
+    return bool((spec or {}).get("stock"))
+
 # every word that shapes a question rather than naming its subject, so a slip
 # in one of them is still that word and not a new subject
 SHAPING_WORDS = SHAPE_WORDS | DATE_WORDS | FUNCTION_WORDS
@@ -6228,6 +6280,23 @@ class ToolCtl:
             return hit
         return None
 
+    def _asks_stock(self, text):
+        """Whether a question asks what is on hand and nothing here can say.
+
+        Naming a record type makes it that tool's question: "how many expenses
+        do i have" counts rows and "do i have any meetings left" reads the
+        calendar, so both are answered rather than refused. The stock refusal is
+        for the thing itself, which no tool here holds.
+        """
+        if not asks_on_hand(text):
+            return False
+        low = (text or "").lower()
+        for name in self.tools:
+            for form in (name, name[:-1] if name.endswith("s") else name + "s"):
+                if re.search(r"\b%s\b" % re.escape(form), low):
+                    return False
+        return not any(declares_stock(s) for s in self.tools.values())
+
     def _intent_correction(self, text):
         """Read a turn that corrects which tool should have answered.
 
@@ -6255,6 +6324,13 @@ class ToolCtl:
                     "advice": ("a correction needs the question it corrects - "
                                "ask something first, then say which tool it "
                                "belonged to")}
+        if self._asks_stock(ask):
+            # a correction can change which tool answers a question; it cannot
+            # give a tool a capability it does not have. Recording this one
+            # would teach the system to answer what the owner spent when they
+            # asked what they have, and then spread that to every rewording.
+            return {"status": "abstain", "reason": "no_stock",
+                    "advice": NO_STOCK_ADVICE}
         was = getattr(self, "_last_tool", None)
         # what the question was about and what shape it asked for, so the
         # lesson covers the topic and not only this sentence. The subject is
@@ -7278,6 +7354,15 @@ class ToolCtl:
             return {"status": "smalltalk", "reply": session_title(text)}
         if DSH_TIME_RE.match(low):
             return {"status": "smalltalk", "reply": "Ready."}
+
+        # 0b. what the owner HAS is not what they need to buy and not what they
+        #     spent. Nothing here tracks stock, so an on-hand question is
+        #     refused by name rather than answered from the nearest list or
+        #     ledger, which would be a different question answered confidently.
+        #     A tool that declares stock takes the question instead.
+        if self._asks_stock(text):
+            return {"status": "abstain", "reason": "no_stock",
+                    "advice": NO_STOCK_ADVICE}
 
         # 1. pending confirmation gate: only a BARE confirm executes.
         #    A conditional sentence ("confirm but also change the milk to 3")
