@@ -237,6 +237,7 @@ how what which when where who whom whose why there here
 much many more most less least few several some any all both each
 again still ever never already yet now today
 get got give given take taken took make made put set
+need needs want wants should would could can will shall may might must
 buy bought sell sold eat ate drink drank
 use used spend spent spending pay paid cost costs
 expense expenses record records entry entries log logs list lists
@@ -399,6 +400,35 @@ def _vocabulary(spec):
     for key in ("nouns", "keywords", "strong_keywords"):
         walk((spec or {}).get(key))
     return words
+
+
+def names_the_store(word, tool, spec):
+    """Whether a word is the tool's own name rather than a thing it should hold.
+
+    "what is on my shopping list" is not a question about an unknown subject
+    called shopping: it asks for that store's own records, and the name of a
+    store is not something the store has to hold a row about. It was refused as
+    "nothing here is about shopping", which is the one question the store exists
+    to answer.
+
+    A keyword that names a thing inside the store is different: "coffee" in the
+    ledger is a row that may or may not be there, so a figure about coffee still
+    requires a coffee record before it is spoken.
+    """
+    word = (word or "").strip().lower()
+    if not word:
+        return False
+    forms = set()
+    name = str((spec or {}).get("name") or tool or "").strip().lower()
+    if name:
+        forms.add(name)
+        forms.add(name[:-1] if name.endswith("s") else name + "s")
+    forms.update(re.findall(r"[a-z]+",
+                            str((spec or {}).get("label") or "").lower()))
+    archive = str((spec or {}).get("archive") or "").strip().lower()
+    if archive.endswith(".json"):
+        forms.add(archive[:-5])
+    return word in forms
 
 
 def subject_word(text, known):
@@ -6491,6 +6521,11 @@ class ToolCtl:
         spec = self.tools.get(named) or {}
         subject = (qualifier_word(ask)
                    or subject_word(ask, _vocabulary(spec)))
+        if subject and names_the_store(subject, named, spec):
+            # a correction is keyed on the subject the sentence names, and the
+            # store's own name is not a subject: recording "shopping" as one
+            # would make the lesson about a thing the question never mentioned
+            subject = None
         plan = aggregate_plan(ask, spec)
         shape = plan.get("kind") if isinstance(plan, dict) else None
         if shape == "unsupported":
@@ -8497,6 +8532,18 @@ class ToolCtl:
             # something else.
             word = (qualifier_word(text)
                     or subject_word(text, _vocabulary(t)))
+            if word and names_the_store(word, tool, t):
+                # the word names this store, so it is not a subject the store
+                # cannot find: "what is on my shopping list" was answered with
+                # "nothing here is about shopping"
+                word = None
+            if word and early is None and word in _vocabulary(t):
+                # a listing asks this store for its own contents, and a word the
+                # store itself declares ("what do i need from the shop") narrows
+                # nothing, so the list is the answer. A figure keeps the
+                # stricter rule below: a total spoken about a thing the store
+                # holds no record of would be the total of something else.
+                word = None
             if word:
                 narrowed = [r for r in cands
                             if word in str(r.get("item",
