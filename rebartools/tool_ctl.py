@@ -4388,6 +4388,50 @@ class ToolCtl:
             sys.stderr.write("rebar totem mirror delete failed: %s\n" % e)
             return None
 
+    def _totem_forget_documentary(self):
+        """Delete the memory of every document this owner's archive held.
+
+        Forgetting the archive used to stop at the index and the manifest. The
+        sections written at ingest stayed in the store under their own ids and
+        went on answering questions about a file the owner had just removed, so
+        the action reported success over contents it had kept. A forget that
+        leaves the memory behind is worse than no forget at all.
+
+        Only this owner's items are removed. Documentary tags name the file a
+        section came from, never the person it belongs to, so the filter is each
+        item's own recorded author rather than the search that found it.
+        """
+        c = self._totem()
+        if c is None:
+            return {"forgotten": 0, "reason": "off"}
+        try:
+            items = c.memory_search(query="", limit=1000,
+                                    tags=["rebar", "memory:documentary"],
+                                    require_all_tags=True) or []
+        except Exception as e:
+            sys.stderr.write("rebar totem docs forget failed: %s\n" % e)
+            return {"forgotten": 0, "reason": "failed"}
+        gone, failed = 0, 0
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            if (it.get("metadata") or {}).get("rebar_user") != self.user:
+                continue
+            mid = it.get("id")
+            if not mid:
+                continue
+            try:
+                c.memory_delete(mid, reason="rebar docs forget by user:%s"
+                                % self.user)
+                gone += 1
+            except Exception as e:
+                sys.stderr.write("rebar totem docs forget item failed: %s\n" % e)
+                failed += 1
+        out = {"forgotten": gone}
+        if failed:
+            out["failed"] = failed
+        return out
+
     def _totem_note_procedure(self, label, verdict):
         """Remember a rule the owner settled, as a procedure rather than data.
 
@@ -5396,7 +5440,17 @@ class ToolCtl:
         self.docs = None
         if os.path.exists(self._docs_manifest_path()):
             os.remove(self._docs_manifest_path())
-        return {"status": "done", "tool": "docs", "action": "forget"}
+        # The index is not the memory. Every section written at ingest lives in
+        # the store under its own id, and clearing the manifest left all of it
+        # answering questions about documents that had just been forgotten, so
+        # the forget reaches the memory as well and says how much it removed.
+        try:
+            forgotten = self._totem_forget_documentary()
+        except Exception as e:
+            sys.stderr.write("rebar totem docs forget failed: %s\n" % e)
+            forgotten = {"forgotten": 0, "reason": "failed"}
+        return {"status": "done", "tool": "docs", "action": "forget",
+                "memory": forgotten}
 
     # ---------- received files (harness uploads) ----------
     # The harness stages an upload on local disk (a verbatim read-only
@@ -5526,9 +5580,11 @@ class ToolCtl:
         if m:
             return self._docs_save(m.group(1).strip().strip(".,;:!?"))
         if DOCS_FORGET_RE.search(text):
-            if self.docs is None and not os.path.exists(self._docs_manifest_path()):
-                return {"status": "abstain", "reason": "no_tool",
-                        "detail": "no document archive is loaded"}
+            # A forget with no archive loaded is a finished forget, not a
+            # sentence this engine cannot read. Abstaining here answered "forget
+            # my documents" with no_tool, which handed a destructive instruction
+            # to the web fallback and left whatever an earlier ingest had written
+            # into memory exactly where it was.
             return self._docs_forget()
         m = (DOCS_BARE_RE.search(text) or DOCS_RE.search(text)
              or DOCS_ANSWER_RE.search(text))
