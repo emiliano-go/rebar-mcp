@@ -242,6 +242,16 @@ def aggregate_plan(text, spec):
         return {"kind": "count"}
     if money_f and SUM_Q.search(low):
         return {"kind": "sum"}
+    if SUM_Q.search(low):
+        # The question asks for money and this tool keeps none. A listing is
+        # not an answer to "how much did i spend": it is a count of something
+        # else wearing the question's clothes, and the contract already says
+        # this tool offers no total. Say what it does hold instead.
+        can = sorted(f for f, ty in fields.items() if ty != "money")
+        return {"kind": "unsupported", "reason": "no_field",
+                "note": ("nothing here is an amount, so there is no total to "
+                         "give. I can count what is here, or break it down by "
+                         "%s." % (", ".join(can) or "no field"))}
     return None
 
 
@@ -588,6 +598,27 @@ def _kw_rx(k):
         rx = re.compile(r"\b%s\b" % re.escape(k))
         _RX_CACHE["\x00" + k] = rx
     return rx
+
+
+def _name_forms(name):
+    """The ways a sentence says a tool's own name: itself and its plural.
+
+    A name is the strongest thing a turn can say about where its answer lives,
+    so routing reads it directly instead of trusting each spec to have listed
+    it. A spec that forgot its own name is how "how many books do i have"
+    reached no tool at all while "how much did i spend in my ledger" answered
+    from expenses: the topic word matched, the name did not.
+    """
+    low = str(name or "").strip().lower()
+    if not low:
+        return ()
+    if not re.fullmatch(r"[a-z0-9]+", low):
+        parts = [w for w in re.split(r"[^a-z0-9]+", low) if w]
+        if not parts:
+            return ()
+        low = parts[-1]
+    forms = [low, low[:-1] if low.endswith("s") else low + "s"]
+    return tuple(f for f in dict.fromkeys(forms) if f)
 
 
 def _one_edit(w, k):
@@ -2827,6 +2858,15 @@ class ToolCtl:
                 if _kw_rx(k).search(low):
                     n += 2.0 * len(k)
                     exact.add(k)
+            # A tool's own name outranks a strong keyword, because a name is as
+            # close as a sentence gets to an instruction about where to look.
+            # "how much did i spend in my ledger" names the ledger and only
+            # implies spending, and the topic word used to win; a tool that
+            # cannot answer the shape then says what it can do instead of
+            # letting a different tool guess at what was meant.
+            for form in _name_forms(name):
+                if _kw_rx(form).search(low):
+                    n += 2.5 * len(form)
             # A slip only counts where the tool is otherwise named, by an
             # exact keyword or by one of its own nouns: "does" is one slip
             # from "dose", and a question about giraffes must not reach the
