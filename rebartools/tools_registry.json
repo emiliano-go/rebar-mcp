@@ -68,6 +68,17 @@
      "session",
      "slot"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ]
    }
   },
   {
@@ -132,6 +143,17 @@
      "purchase",
      "expense",
      "spending"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
     ]
    }
   },
@@ -203,6 +225,17 @@
      "stuff",
      "item"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ]
    }
   },
   {
@@ -237,6 +270,16 @@
     ],
     "generic": [
      "contact"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
     ]
    }
   },
@@ -288,6 +331,16 @@
      "ticket",
      "bug"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
+    ]
    }
   },
   {
@@ -328,6 +381,17 @@
     ],
     "generic": [
      "invoice"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
     ]
    }
   },
@@ -381,6 +445,16 @@
      "account",
      "deal"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
+    ]
    }
   },
   {
@@ -427,6 +501,17 @@
     "generic": [
      "stock",
      "supplies"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
     ]
    }
   },
@@ -488,6 +573,17 @@
      "novel",
      "reading"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ]
    }
   },
   {
@@ -543,6 +639,16 @@
      "dose",
      "med"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
+    ]
    }
   },
   {
@@ -583,6 +689,17 @@
     ],
     "generic": [
      "subscription"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
     ]
    }
   },
@@ -633,6 +750,17 @@
     "generic": [
      "trip"
     ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ]
    }
   },
   {
@@ -679,6 +807,16 @@
     "generic": [
      "role",
      "application"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
     ]
    }
   },
@@ -729,6 +867,16 @@
     "generic": [
      "memo",
      "message"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
     ]
    }
   },
@@ -827,7 +975,18 @@
    },
    "secret_scan": true,
    "unique_topic": true,
-   "totem_mirror": true
+   "totem_mirror": true,
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ]
+   }
   }
  ],
  "smalltalk": {

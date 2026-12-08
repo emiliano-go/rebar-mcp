@@ -2576,11 +2576,11 @@ class ToolCtl:
         return any(_noun_rx(w).search(low)
                    for w in ((t.get("nouns") or {}).get("specific") or []))
 
-    def _stored_title(self, low):
-        """The stored fact title a possessive in the turn names, or "".
+    def _stored_title(self, tool, low):
+        """The title `tool` holds that a possessive in the turn names, or "".
 
-        "forget my test topic", "delete my probe marker": the stored title is
-        the evidence, exactly as it is for a question. The registry only has
+        "forget my test topic", "delete my drill bit size": the stored title is
+        the evidence, exactly as it is for a question. The registry only stocks
         nouns for topics it decided in advance, so a topic the person invented
         would otherwise be reachable for reading and unreachable for
         forgetting.
@@ -2593,9 +2593,9 @@ class ToolCtl:
         topic = set(re.findall(r"[a-z0-9]+", m.group(1)))
         if not topic:
             return ""
-        for r in self._read("facts"):
+        for r in self._read(tool):
             title = str(r.get("title", "")).strip()
-            if topic == set(re.findall(r"[a-z0-9]+", title.lower())):
+            if title and topic == set(re.findall(r"[a-z0-9]+", title.lower())):
                 return title
         return ""
 
@@ -2603,12 +2603,10 @@ class ToolCtl:
         low = text.lower()
         toks = [w for w in re.split(r"[^a-z0-9:/]+", low) if w]
         uniq = self._distinctive_kws()
-        # a stored title names the facts tool whether the registry stocks a
-        # noun for the topic or not; computed once, the read is one small file
-        named_title = self._stored_title(low)
-        # resolve() runs after route() in the same turn; the exact title the
-        # turn names is the identity, so carry it across
-        self._turn_title = named_title
+        # resolve() runs after route() in the same turn, and the exact title a
+        # turn names is that record's identity, so carry the per-tool answer
+        # across instead of re-deriving it there
+        self._turn_titles = {}
         hits = {}
         for name, t in self.tools.items():
             # weighted v3: length-weighted - a keyword's evidence scales
@@ -2633,12 +2631,22 @@ class ToolCtl:
             # walks an edit matrix per token per keyword, and it was 38% of
             # the whole turn for evidence that was then thrown away.
             if not n and not self._named_by_noun(t, low):
-                if not (name == "facts" and named_title):
+                # A tool whose contract says its topics come from the store is
+                # named by the titles it actually holds. This was spelled
+                # "name == facts", which turned the one true statement about
+                # invented topics into a special case for one tool. The
+                # declaration is the contract, so every store tool answers to
+                # it, including the ones added after this line was written.
+                if (t.get("capability") or {}).get("topics_from") != "stored":
                     continue
+                stored = self._stored_title(name, low)
+                if not stored:
+                    continue
+                self._turn_titles[name] = stored
                 # a stored title is this tool's own evidence. Weight it like a
                 # strong keyword of its own length, so a topic the person
                 # invented reaches the store instead of the web.
-                n += 2.0 * len(named_title)
+                n += 2.0 * len(stored)
             fuzzy = 0.0
             for k in strong:
                 if k in exact:
@@ -2982,7 +2990,7 @@ class ToolCtl:
         # noun for it: "forget my test topic" names one record when a record
         # is literally called that, so it must not tie with an unrelated row
         # that merely shares a registered noun
-        turn_title = getattr(self, "_turn_title", "")
+        turn_title = (getattr(self, "_turn_titles", None) or {}).get(tool, "")
         if turn_title:
             exact = [r for r in records
                      if str(r.get("title", "")).strip().lower()
