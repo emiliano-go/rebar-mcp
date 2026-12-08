@@ -59,6 +59,7 @@ import os
 import re
 import sys
 import threading
+import time
 
 from . import capture
 from . import jsonl
@@ -918,7 +919,10 @@ class ToolCtl:
         # None = default open (workspace isolation is the boundary);
         # anything injected is wrapped fail-closed by SafePolicy.
         self.user = user
-        self.data = os.path.join(data or DATA, "users", user)
+        # the root holds users/ and orgs/: keeping it addressable is what lets
+        # the organisation layer live beside the workspaces it is shared by
+        self.root = data or DATA
+        self.data = os.path.join(self.root, "users", user)
         os.makedirs(self.data, exist_ok=True)
         if registry is not None:
             self.registry = registry
@@ -1852,6 +1856,290 @@ class ToolCtl:
             if o in values:
                 continue
             self._phrasing_add(o)
+
+    def _capture_event(self, text, reason, verdict, proposal=None,
+                       replay=None):
+        """One capture point, naming the user the row belongs to.
+
+        Consolidation counts distinct people, and the writer is the only place
+        that knows who. Keeping every capture point in one call is also what
+        stops the next one from forgetting the field.
+        """
+        return capture.record(text, reason, verdict, proposal, replay,
+                              user=self.user)
+
+    # ---------- the organisation layer: phrasing that crosses people ----------
+    # These are policy, not data: one person is not an organisation, and one
+    # person's five uses are not a group's habit.
+    ORG_MIN_USERS = 3
+    ORG_MIN_USES = 5
+
+    def _state_path(self):
+        return (os.environ.get("REBAR_STATE")
+                or os.path.expanduser("~/.rebar/state.json"))
+
+    def _state_get(self):
+        try:
+            d = json.load(open(self._state_path()))
+        except Exception:
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def _state_set(self, key, value):
+        d = self._state_get()
+        if value is None:
+            d.pop(key, None)
+        else:
+            d[key] = value
+        p = self._state_path()
+        parent = os.path.dirname(p)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(d, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, p)
+
+    def _org_name(self):
+        """Which organisation this workspace belongs to, or None.
+
+        The environment wins so a unit file can set it, the state file keeps it
+        across a restart, and unset means there is no org layer at all rather
+        than an empty one that answers questions it has no evidence for.
+        """
+        name = (os.environ.get("REBAR_ORG") or "").strip()
+        if not name:
+            name = str(self._state_get().get("org") or "").strip()
+        if not name:
+            return None
+        # the name becomes a directory, so it may not carry a path
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")
+        return safe or None
+
+    def set_org(self, name):
+        """Bind this workspace to an organisation, or clear the binding."""
+        n = (name or "").strip()
+        self._state_set("org", n or None)
+        return {"state_org": n or None,
+                "env_org": (os.environ.get("REBAR_ORG") or "").strip() or None,
+                "effective": self._org_name()}
+
+    def _org_dir(self):
+        n = self._org_name()
+        return os.path.join(self.root, "orgs", n) if n else None
+
+    def _org_phrasing_path(self):
+        d = self._org_dir()
+        return os.path.join(d, "phrasing.json") if d else None
+
+    def _org_pending_path(self):
+        d = self._org_dir()
+        return os.path.join(d, "pending.json") if d else None
+
+    def _org_entries(self):
+        p = self._org_phrasing_path()
+        if not p:
+            return {}
+        try:
+            d = json.load(open(p))
+        except Exception:
+            return {}
+        words = d.get("words") if isinstance(d, dict) else None
+        return words if isinstance(words, dict) else {}
+
+    def _org_phrasing_get(self):
+        """Organisation words this person may use, with value words removed.
+
+        The filter runs on read, not on promotion, because promotion cannot
+        know whose workspace will read the word next: an org word that names a
+        value inside one workspace must not excuse dropping that value there.
+        """
+        ents = self._org_entries()
+        if not ents:
+            return set()
+        values = self._value_words()
+        return set(w for w in ents
+                   if w not in values and not any(ch.isdigit() for ch in w))
+
+    def _phrasing_keep(self):
+        """Both learned halves of "this word was phrasing": person, then org."""
+        return self._phrasing_get() | self._org_phrasing_get()
+
+    def _dropped_words(self, text, proposal, values=None):
+        """Words a repair dropped that carried no value, by the gate's rule."""
+        ptoks = set(re.findall(r"[a-z0-9:/]+", (proposal or "").lower()))
+        keep = ptoks | self._grammar_tokens() | self._COPY_STOP
+        if values is None:
+            values = self._value_words()
+        out = []
+        for o in set(re.findall(r"[a-z0-9:/]+", (text or "").lower())):
+            if o in keep or len(o) < 3 or any(ch.isdigit() for ch in o):
+                continue
+            if o in values:
+                continue
+            out.append(o)
+        return out
+
+    def _all_value_words(self):
+        """Value words across every workspace in this root.
+
+        Consolidation runs off the request path, so it can afford the sweep. A
+        word that is an item on anybody's list must not become organisation
+        phrasing, because this layer is exactly what tells the copy gate that a
+        dropped word was filler.
+        """
+        toks = set(self._grammar_tokens())
+        for t in self.tools.values():
+            for n in ((t.get("nouns") or {}).get("specific") or []):
+                toks.add(str(n).lower())
+        base = os.path.join(self.root, "users")
+        try:
+            uids = sorted(os.listdir(base))
+        except Exception:
+            uids = []
+        for uid in uids:
+            for t in self.tools.values():
+                fields = t.get("fields") or {}
+                name_f = ("item" if "item" in fields else
+                          ("title" if "title" in fields else None))
+                if not name_f:
+                    continue
+                ap = os.path.join(base, uid, t.get("archive") or "")
+                try:
+                    recs = json.load(open(ap))
+                except Exception:
+                    continue
+                if not isinstance(recs, list):
+                    continue
+                for r in recs:
+                    for w in re.split(r"[^a-z0-9']+",
+                                      str(r.get(name_f) or "").lower()):
+                        if len(w) > 2:
+                            toks.add(w)
+        return toks
+
+    def consolidate(self, rows=None, journal=None, min_users=None,
+                    min_uses=None):
+        """Count what accepted repairs dropped, per distinct person.
+
+        Recurrence gates the count: one person's one repair says nothing about
+        a group, so a word needs several people and several uses before it is
+        even proposed. This writes proposals only. Promotion is a separate
+        reviewed step, because a layer that rewrites itself is a layer nobody
+        audits.
+        """
+        mu = self.ORG_MIN_USERS if min_users is None else int(min_users)
+        mn = self.ORG_MIN_USES if min_uses is None else int(min_uses)
+        if self._org_name() is None:
+            return {"org": None, "reason": "no org configured",
+                    "candidates": [], "written": None}
+        if rows is None:
+            rows = capture.read(journal or None)
+        people, uses = {}, {}
+        for r in rows:
+            if not isinstance(r, dict) or r.get("verdict") != capture.ACCEPTED:
+                continue
+            text = (r.get("text") or "").strip()
+            prop = (r.get("proposal") or "").strip()
+            if not text or not prop:
+                continue
+            who = str(r.get("user") or "").strip()
+            for w in self._dropped_words(text, prop):
+                uses[w] = uses.get(w, 0) + 1
+                if who:
+                    people.setdefault(w, set()).add(who)
+        values = self._all_value_words()
+        promoted = self._org_entries()
+        cands = []
+        for w in sorted(uses):
+            if w in promoted or w in values:
+                continue
+            who = people.get(w) or set()
+            if len(who) < mu or uses[w] < mn:
+                continue
+            cands.append({"word": w, "users": len(who), "uses": uses[w],
+                          "lineage": sorted(who)})
+        p = self._org_pending_path()
+        d = os.path.dirname(p)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({"candidates": cands}, fh, indent=1)
+            fh.write("\n")
+        os.replace(tmp, p)
+        return {"org": self._org_name(), "reason": None,
+                "rows": len(rows), "considered": len(uses),
+                "min_users": mu, "min_uses": mn,
+                "candidates": cands, "written": p,
+                "promoted": len(promoted)}
+
+    def promote_word(self, word):
+        """Move one proposal into the layer, with the lineage behind it."""
+        w = (word or "").strip().lower()
+        if self._org_name() is None:
+            return {"ok": False, "reason": "no org configured"}
+        p = self._org_pending_path()
+        try:
+            d = json.load(open(p))
+        except Exception:
+            d = {}
+        cands = [c for c in (d.get("candidates") or []) if isinstance(c, dict)]
+        hit = next((c for c in cands if str(c.get("word")) == w), None)
+        if hit is None:
+            return {"ok": False, "reason": "not a pending candidate",
+                    "pending": [c.get("word") for c in cands]}
+        ents = self._org_entries()
+        day = time.strftime("%Y-%m-%d")
+        prev = ents.get(w) if isinstance(ents.get(w), dict) else {}
+        ents[w] = {"users": int(hit.get("users") or 0),
+                   "uses": int(hit.get("uses") or 0),
+                   "first": prev.get("first") or day,
+                   "last": day,
+                   "lineage": sorted(str(x) for x in
+                                     (hit.get("lineage") or []))}
+        self._org_save(ents)
+        rest = [c for c in cands if str(c.get("word")) != w]
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({"candidates": rest}, fh, indent=1)
+            fh.write("\n")
+        os.replace(tmp, p)
+        return {"ok": True, "word": w, "users": ents[w]["users"],
+                "uses": ents[w]["uses"], "lineage": ents[w]["lineage"]}
+
+    def revoke_word(self, word):
+        """Take a word out of the layer. Effective on the next turn."""
+        w = (word or "").strip().lower()
+        if self._org_name() is None:
+            return {"ok": False, "reason": "no org configured"}
+        ents = self._org_entries()
+        if w not in ents:
+            return {"ok": False, "reason": "not in the layer"}
+        del ents[w]
+        self._org_save(ents)
+        return {"ok": True, "word": w, "remaining": len(ents)}
+
+    def _org_save(self, ents):
+        p = self._org_phrasing_path()
+        if not p:
+            return
+        d = os.path.dirname(p)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({"version": 1, "words": dict(sorted(ents.items()))},
+                      fh, indent=1)
+            fh.write("\n")
+        os.replace(tmp, p)
+
+    def org_report(self):
+        """What the layer holds, for the operator command."""
+        ents = self._org_entries()
+        return {"org": self._org_name(), "root": self._org_dir(),
+                "count": len(ents), "words": dict(sorted(ents.items()))}
 
     @staticmethod
     def _edit_le(a, b, k):
@@ -4761,7 +5049,7 @@ class ToolCtl:
         # grammar misspelt, treated exactly like a value misspelt. The stop set
         # and the learned phrasing words are the two halves of "this word was
         # carrying the phrasing, not a value" - the seed and the feedback.
-        keep = ptoks | gram | self._COPY_STOP | self._phrasing_get()
+        keep = ptoks | gram | self._COPY_STOP | self._phrasing_keep()
         for o in otoks:
             if o in keep:
                 continue
@@ -5005,7 +5293,7 @@ class ToolCtl:
                 {"step": "intent decoder", "verdict": "error: %s" % e}]
             return r
         if not prop or prop.strip().lower() == text.strip().lower():
-            capture.record(text, r.get("reason"), "no_proposal")
+            self._capture_event(text, r.get("reason"), "no_proposal")
             trace.append({"step": "intent decoder",
                           "verdict": "no proposal for this phrasing"})
             # the repairer has nothing, so the dead end becomes a question:
@@ -5022,7 +5310,7 @@ class ToolCtl:
         trace.append({"step": "intent decoder", "verdict": "proposed",
                       "proposal": prop})
         if not self._copy_ok(text, prop):
-            capture.record(text, r.get("reason"), "copy_rejected", prop)
+            self._capture_event(text, r.get("reason"), "copy_rejected", prop)
             trace.append({"step": "copy gate",
                           "verdict": "rejected - the proposal invents, drops "
                                      "or mangles your words"})
@@ -5046,7 +5334,7 @@ class ToolCtl:
         gp = (self._ask_about_the_near_name(r.get("tool"), text, prop)
               if r.get("reason") in ("no_subject", "ambiguous") else None)
         if gp is not None:
-            capture.record(text, r.get("reason"), "name_disagreement", prop)
+            self._capture_event(text, r.get("reason"), "name_disagreement", prop)
             trace.append({"step": "replay",
                           "verdict": "asked first - the words are one slip "
                                      "from a name on your list and the repair "
@@ -5063,7 +5351,7 @@ class ToolCtl:
             if claimed and r2.get("tool") and r2.get("tool") != claimed:
                 # a repair may fix a typo, but it may not answer a request
                 # that pointed at one tool with a different one
-                capture.record(text, r.get("reason"), "cross_tool", prop,
+                self._capture_event(text, r.get("reason"), "cross_tool", prop,
                                replay={"status": r2.get("status"),
                                        "tool": r2.get("tool")})
                 trace.append({"step": "replay",
@@ -5076,7 +5364,7 @@ class ToolCtl:
             # phrasing: the request was answered without them, so they named
             # no value. Learned, never enumerated.
             self._learn_phrasing(text, prop)
-            capture.record(text, r.get("reason"), "accepted", prop,
+            self._capture_event(text, r.get("reason"), "accepted", prop,
                            replay={"status": r2.get("status"),
                                    "tool": r2.get("tool"),
                                    "action": r2.get("action")})
@@ -5086,9 +5374,9 @@ class ToolCtl:
             r2["proposed_by"] = "rebar_intent"
             r2["original"] = text
             return r2
-        capture.record(text, r.get("reason"), "rejected", prop,
-                       replay={"status": "abstain",
-                               "reason": r2.get("reason")})
+        self._capture_event(text, r.get("reason"), "rejected", prop,
+                            replay={"status": "abstain",
+                                    "reason": r2.get("reason")})
         if r2.get("reason") == "access_denied":
             # a denial is not a phrasing problem and must never be reported as
             # one: the repair WAS understood and the policy forbade it, so the

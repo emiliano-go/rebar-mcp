@@ -29,14 +29,18 @@ except ImportError:                   # run as a script, not as a package
     import jsonl
 
 ACCEPTED = "accepted"
-VERDICTS = (ACCEPTED, "rejected", "copy_rejected", "no_proposal")
+# Every verdict the engine emits. A verdict missing here raised inside record()
+# and took a live turn down, so the engine's literals are checked against this
+# tuple by a test instead of being trusted to stay in step by hand.
+VERDICTS = (ACCEPTED, "rejected", "copy_rejected", "no_proposal",
+            "name_disagreement", "cross_tool")
 
 
 def path():
     return (os.environ.get("REBAR_CAPTURE") or "").strip()
 
 
-def record(text, reason, verdict, proposal=None, replay=None):
+def record(text, reason, verdict, proposal=None, replay=None, user=None):
     """Append one decoder encounter. Returns the row, or None if disabled."""
     p = path()
     if not p or not text:
@@ -45,6 +49,10 @@ def record(text, reason, verdict, proposal=None, replay=None):
         raise ValueError("unknown capture verdict: %r" % (verdict,))
     row = {"ts": round(time.time(), 3), "text": text, "reason": reason,
            "verdict": verdict}
+    if user:
+        # who, never what: consolidation counts distinct people, and a row
+        # without this key contributes uses only, never a person
+        row["user"] = user
     if proposal is not None:
         row["proposal"] = proposal
     if replay:
