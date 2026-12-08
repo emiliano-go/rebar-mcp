@@ -179,6 +179,51 @@ allowed, note = narrowed.allowed("default", {"kind": "tool", "tool": "eraser",
 gate("a harness deny wins over a declared capability",
      allowed is False and "denies" in note, note)
 
+# ---------- the built-in surfaces declare too ----------
+#
+# Found on the served organ 08/12/26: "forget the documents" answered
+# access_denied while ingesting and answering worked. Every docs request
+# arrived with no spec, so CapabilityPolicy fell back to the record-store
+# default, which holds read and local_write and no destructive. The refusal
+# was correct for what the policy had been told. The surface now declares, and
+# both halves are held here: the declaration exists, and the same action is
+# still refused without it.
+docs = tool_ctl.BUILTIN_SPECS["docs"]
+web = tool_ctl.BUILTIN_SPECS["web"]
+
+gate("the archive declares the privilege it needs to forget",
+     set(rebar_access.declared_privileges(docs))
+     >= {"read", "local_write", "destructive"},
+     str(rebar_access.declared_privileges(docs)))
+gate("the built-in surfaces declare privileges from the closed set",
+     all(p in rebar_access.PRIVILEGES
+         for s in (docs, web) for p in s["capability"]["privileges"]),
+     str([docs["capability"]["privileges"], web["capability"]["privileges"]]))
+
+allowed, note = pol.allowed("default", {"kind": "docs", "tool": "docs",
+                                        "action": "forget", "mutation": True,
+                                        "spec": docs})
+gate("the archive may forget its own documents", allowed is True, note)
+
+allowed, note = pol.allowed("default", {"kind": "docs", "tool": "docs",
+                                        "action": "forget", "mutation": True})
+gate("...and is refused without the declaration, which was the defect",
+     allowed is False and "destructive" in note, note)
+
+allowed, note = pol.allowed("default", {"kind": "docs", "tool": "docs",
+                                        "action": "ingest", "mutation": True,
+                                        "spec": docs})
+gate("ingesting needs only a write and was never the problem",
+     allowed is True, note)
+
+rows = {r["tool"]: r for r in ctl.capabilities()}
+gate("the manifest names the archive and what it may do",
+     "docs" in rows and "destructive" in rows["docs"]["privileges"],
+     sorted(rows).__str__()[:120])
+gate("the manifest names the one network call", "web" in rows)
+gate("the manifest still covers every installed tool",
+     all(n in rows for n in ctl.tools))
+
 print("\n%d gate(s) failed" % fails)
 print("CAPABILITY-DONE" if not fails else "CAPABILITY-FAILED")
 sys.exit(1 if fails else 0)

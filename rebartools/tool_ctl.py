@@ -940,6 +940,33 @@ WINDOW_RE = re.compile(
     r"[\s:=-]*(\d+|status)?[.!]?\s*$", re.I)
 
 
+# The built-in surfaces are capabilities too, and they used to be invisible to
+# the policy: every docs request arrived without a spec, so CapabilityPolicy
+# fell back to the record-store default of read and local_write and refused the
+# one thing the archive does destructively, which is forget. The refusal was
+# correct for what the policy was told; what it was told was wrong. Now the
+# archive and the one network call declare what they do, in the registry's own
+# vocabulary, so a policy can hold them to it and a person can read it.
+BUILTIN_SPECS = {
+    "docs": {
+        "version": "1.0",
+        "description": "The owner's documents: index them, answer from them, "
+                       "file a received copy, forget the archive.",
+        "actions": ["ingest", "query", "save", "forget"],
+        "capability": {"level": "local",
+                       "privileges": ["read", "local_write", "destructive"]},
+    },
+    "web": {
+        "version": "1.0",
+        "description": "One page fetched from the network, only when the "
+                       "rules refuse.",
+        "actions": ["query"],
+        "capability": {"level": "network",
+                       "privileges": ["read", "external_read"]},
+    },
+}
+
+
 class ToolCtl:
     def __init__(self, user="default", data=None, registry=None,
                  policy=None):
@@ -1146,9 +1173,14 @@ class ToolCtl:
 
         This is the manifest the access policy enforces, read from the same
         specs the engine dispatches on, so the list a person sees cannot
-        drift from the list that is checked.
+        drift from the list that is checked. The built-in surfaces are in it
+        for the same reason: the archive's ability to forget is a capability
+        like any other, and while it was missing from here the policy was
+        refusing it in the dark.
         """
-        return rebar_access.manifest(self.tools)
+        specs = dict(BUILTIN_SPECS)
+        specs.update(self.tools)
+        return rebar_access.manifest(specs)
 
     # ---------- archive helpers ----------
     def _path(self, tool, kind="archive"):
@@ -4565,7 +4597,8 @@ class ToolCtl:
         # sees the path and may scope a principal to allowed roots
         ok, note = self.policy.allowed(self.user, {
             "kind": "docs", "tool": "docs", "action": "ingest",
-            "mutation": True, "path": path})
+            "mutation": True, "path": path,
+            "spec": BUILTIN_SPECS["docs"]})
         if not ok:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "docs", "action": "ingest", "note": note}
@@ -4628,7 +4661,7 @@ class ToolCtl:
     def _docs_forget(self):
         ok, note = self.policy.allowed(self.user, {
             "kind": "docs", "tool": "docs", "action": "forget",
-            "mutation": True})
+            "mutation": True, "spec": BUILTIN_SPECS["docs"]})
         if not ok:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "docs", "action": "forget", "note": note}
@@ -4727,7 +4760,7 @@ class ToolCtl:
     def _docs_save(self, target):
         ok, note = self.policy.allowed(self.user, {
             "kind": "docs", "tool": "docs", "action": "save",
-            "mutation": True})
+            "mutation": True, "spec": BUILTIN_SPECS["docs"]})
         if not ok:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "docs", "action": "save", "note": note}
@@ -4858,7 +4891,7 @@ class ToolCtl:
             return None
         ok, note = self.policy.allowed(self.user, {
             "kind": "web", "tool": "web", "action": "query",
-            "mutation": False})
+            "mutation": False, "spec": BUILTIN_SPECS["web"]})
         if not ok:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "web", "action": "query", "note": note}
@@ -4899,7 +4932,7 @@ class ToolCtl:
         # read gate: a principal may be barred from the archive entirely
         ok, note = self.policy.allowed(self.user, {
             "kind": "docs", "tool": "docs", "action": "query",
-            "mutation": False})
+            "mutation": False, "spec": BUILTIN_SPECS["docs"]})
         if not ok:
             self._docs_note = "the access policy denies the document " \
                               "archive for this workspace"
