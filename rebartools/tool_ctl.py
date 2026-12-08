@@ -166,22 +166,108 @@ EDIT_VERBS = ("move", "reschedule", "edit", "change", "push", "update", "mark", 
 DELETE_VERBS = ("cancel", "delete", "remove", "drop", "scratch", "forget")
 QUERY_VERBS = ("what", "which", "show", "list", "when", "how much", "how many", "who")
 
-# A counting question and a spending question are answered by different
-# arithmetic over the same rows, and both arrive at the same query action, so
-# the question has to pick the aggregate. Choosing it by the tool meant "how
-# many expenses do i have" reported what they add up to.
+# A counting question, a spending question, a grouping question and an extreme
+# question are answered by different arithmetic over the same rows, and all of
+# them arrive at the same query action, so the question has to pick. Choosing
+# the aggregate by the tool meant "how many expenses do i have" reported what
+# they add up to, and "how much did i spend by item" reported one total for
+# every item together.
 COUNT_Q = re.compile(r"\bhow many\b|\bnumber of\b|\bcount\b", re.I)
 SUM_Q = re.compile(r"\bhow much\b|\btotal\b|\bspen(?:t|d|ding)?\b|\bcost\b|"
                    r"\bworth\b", re.I)
+MIN_Q = re.compile(r"\bcheapest\b|\blowest\b|\bsmallest\b|\bminimum\b|\bmin\b",
+                   re.I)
+MAX_Q = re.compile(r"\bmost expensive\b|\bhighest\b|\bbiggest\b|\blargest\b|"
+                   r"\bmaximum\b|\bmax\b|\bpriciest\b", re.I)
+GROUP_Q = re.compile(r"\b(?:grouped by|group by|broken down by|breakdown by|"
+                     r"by|per)\s+([a-z_]+)\b", re.I)
+# A comparison asks for two aggregates and one sentence cannot carry both, so
+# it is refused with a reason rather than answered with the total of
+# everything, which is the failure this row exists to avoid.
+COMPARE_Q = re.compile(r"\bversus\b|\bvs\.?\b|\bcompared (?:to|with)\b", re.I)
 
 
-def aggregate_for(text, has_money):
-    """Which aggregate the question asks for, or None for a plain listing."""
-    if COUNT_Q.search(text or ""):
-        return "count"
-    if has_money and SUM_Q.search(text or ""):
-        return "sum"
+def field_named(spec, word):
+    """The declared field a question named, or None. Plurals are accepted."""
+    fields = spec.get("fields") or {}
+    word = (word or "").strip().lower()
+    if word in fields:
+        return word
+    if word.endswith("s") and word[:-1] in fields:
+        return word[:-1]
+    if word + "s" in fields:
+        return word + "s"
     return None
+
+
+def aggregate_plan(text, spec):
+    """What the question asks for, as a plan the query action can run.
+
+    None means a plain listing. Otherwise the kind is count, sum, min, max or
+    group (with the declared field it groups by), or unsupported with a reason
+    and the fields that would have worked. Nothing is guessed: grouping by a
+    field this tool does not hold is refused, never answered with the total of
+    everything under the wrong heading.
+    """
+    low = text or ""
+    fields = spec.get("fields") or {}
+    money_f = next((f for f, ty in fields.items() if ty == "money"), None)
+    if COMPARE_Q.search(low):
+        return {"kind": "unsupported", "reason": "comparison",
+                "note": ("I can total one thing at a time. Ask for each side "
+                         "on its own and I will keep them apart.")}
+    grouped = GROUP_Q.search(low)
+    if grouped:
+        field = field_named(spec, grouped.group(1))
+        if not field:
+            can = sorted(f for f, ty in fields.items() if ty != "money")
+            return {"kind": "unsupported", "reason": "no_field",
+                    "note": ("nothing here is kept by %s. I can group by %s."
+                             % (grouped.group(1), ", ".join(can) or "nothing"))}
+        if field == money_f:
+            return {"kind": "unsupported", "reason": "no_field",
+                    "note": ("%s is the number I add up, so I cannot also "
+                             "group by it." % field)}
+        show = "sum"
+        if COUNT_Q.search(low) and not SUM_Q.search(low):
+            show = "count"
+        elif not money_f:
+            show = "count"
+        return {"kind": "group", "field": field, "show": show}
+    if money_f and MAX_Q.search(low):
+        return {"kind": "max"}
+    if money_f and MIN_Q.search(low):
+        return {"kind": "min"}
+    if COUNT_Q.search(low):
+        return {"kind": "count"}
+    if money_f and SUM_Q.search(low):
+        return {"kind": "sum"}
+    return None
+
+
+def group_rows(rows, field, money_f):
+    """One row per distinct value of a declared field, with its arithmetic.
+
+    The grouping is the question's, the arithmetic is the engine's, and each
+    group carries the count it covered so the answer can say how many records
+    sit under a total.
+    """
+    groups = {}
+    for r in rows:
+        key = str(r.get(field) or "").strip() or "(empty)"
+        g = groups.setdefault(key, {"key": key, "count": 0, "sum": 0.0})
+        g["count"] += 1
+        if money_f:
+            try:
+                g["sum"] += float(r.get(money_f) or 0)
+            except (TypeError, ValueError):
+                pass
+    out = sorted(groups.values(),
+                 key=lambda g: (-(g["sum"] if money_f else g["count"]),
+                                g["key"]))
+    for g in out:
+        g["sum"] = round(g["sum"], 2)
+    return out[:12]
 # a question is never a write, even when a typo breaks the query word
 # ("how mch did i spend" must not create an expense from the leftover verb)
 QUESTION_SHAPE = re.compile(r"^\s*(what|who|when|where|why|how|which|whose)\b|.\?\s*$",
@@ -7615,9 +7701,28 @@ class ToolCtl:
                 out["sum"] = round(sum(float(r.get(money_f, 0))
                                       for r in cands), 2)
             # count and sum both stay on the result because both are true of
-            # the rows; aggregate names the one the question asked for, so the
+            # the rows; the plan names the one the question asked for, so the
             # answer speaks that one instead of the tool's favourite.
-            out["aggregate"] = aggregate_for(text, bool(money_f))
+            plan = aggregate_plan(text, t)
+            if plan is None:
+                return out
+            if plan["kind"] == "unsupported":
+                return {"status": "abstain", "reason": plan["reason"],
+                        "tool": tool, "count": len(cands),
+                        "detail": plan["note"]}
+            out["aggregate"] = plan["kind"]
+            if plan["kind"] == "group":
+                out["groupBy"] = plan["field"]
+                out["show"] = plan["show"]
+                out["groups"] = group_rows(cands, plan["field"], money_f)
+            elif plan["kind"] in ("min", "max") and money_f:
+                rows = [r for r in cands if r.get(money_f) is not None]
+                if rows:
+                    pick = (min if plan["kind"] == "min" else max)(
+                        rows, key=lambda r: float(r.get(money_f) or 0))
+                    out["extreme"] = {"kind": plan["kind"],
+                                      "value": float(pick.get(money_f) or 0),
+                                      "record": pick}
             return out
         if mode in ("ambiguous", "all"):
             if not cands:
