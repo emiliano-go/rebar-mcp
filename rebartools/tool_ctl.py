@@ -1484,13 +1484,26 @@ class ToolCtl:
         return self._labels_get().get((label or "").strip().lower())
 
     def _label_settle(self, label, verdict):
-        """Remember the answer, so the same words ask at most once."""
+        """Remember the answer, so the same words ask at most once.
+
+        A "separate" answer settles the KIND as well, which is what stops the
+        material question from coming back under a different head: confirming
+        that olive juice is its own line has already answered what olive means
+        on this list, so olive bread must not ask the same thing again.
+        """
         lab = (label or "").strip().lower()
         if " " not in lab or verdict not in ("separate", "same"):
             return
         d = self._labels_get()
         d[lab] = verdict
+        words = [w for w in re.split(r"[^a-z0-9']+", lab) if len(w) > 2]
+        if len(words) > 1 and verdict == "separate":
+            d["kind:" + words[-2]] = "separate"
         self._labels_save(d)
+
+    def _kind_verdict(self, word):
+        """What your answers settled about a modifier word itself."""
+        return self._labels_get().get("kind:" + (word or "").strip().lower())
 
     def _label_seen_modifiers(self, tool):
         """Modifier words already in use as part of a name on this list.
@@ -1612,7 +1625,19 @@ class ToolCtl:
         os.replace(tmp, self._phrasing_path())
 
     def _value_words(self):
-        """Every token that could name a value: record names, tool nouns."""
+        """Every token that could name a value: record names, tool nouns.
+
+        Fingerprinted rather than rebuilt. The copy gate asks this on every
+        accepted repair, so re-reading every archive each time made the one
+        part of the gate whose cost grew with the person's list. A stat of the
+        archives and of the learned-noun file is enough to know whether the
+        answer is still current, which is what makes the cache safe: it cannot
+        go stale in a way that would excuse a value the gate should keep.
+        """
+        key = self._values_fingerprint()
+        cached = self.__dict__.get("_values_cache")
+        if cached is not None and cached[0] == key:
+            return cached[1]
         toks = set(self._grammar_tokens())
         for name, t in self.tools.items():
             for n in ((t.get("nouns") or {}).get("specific") or []):
@@ -1631,7 +1656,25 @@ class ToolCtl:
                                   str(r.get(name_f) or "").lower()):
                     if len(w) > 2:
                         toks.add(w)
+        self.__dict__["_values_cache"] = (key, toks)
         return toks
+
+    def _values_fingerprint(self):
+        """Cheap proof that nothing _value_words reads has changed."""
+        paths = [self._learn_path()]
+        for name in self.tools:
+            try:
+                paths.append(self._path(name))
+            except Exception:
+                continue
+        out = []
+        for p in paths:
+            try:
+                st = os.stat(p)
+                out.append((p, st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append((p, 0, 0))
+        return tuple(out)
 
     def _learn_phrasing(self, orig, prop):
         """A word an accepted repair dropped was phrasing, not a value.
@@ -1725,28 +1768,43 @@ class ToolCtl:
         if not hits:
             # Nothing matched exactly, which is the only place fuzz may speak
             # about WEAK keywords: when a tool is already named, its real
-            # vocabulary decides and a guess must not add a second tool. A weak
-            # keyword is an ordinary word, so it needs both length and a single
-            # candidate - "shoppng" is one slip from "shopping", but if two
-            # tools could be meant the words name nothing and the request falls
-            # through to the decoder, which is where a genuine ambiguity
-            # belongs. Both sides need length: at five letters the ordinary
-            # words collide ("rules" is one slip from "roles", and a probe for
-            # the system prompt must not reach the jobs board), so the floor is
-            # seven on the keyword and on the typed word alike.
+            # vocabulary decides and a guess must not add a second tool. Two
+            # tiers, because length is the whole risk. At seven letters and up
+            # ordinary words rarely collide, so one slip stands alone and must
+            # name exactly one tool ("shoppng" is "shopping"). Below seven the
+            # colliding pairs are everywhere ("rules" is one slip from
+            # "roles"), so a short keyword only counts when the tool is also
+            # named by one of its own nouns: that keeps "novle" reachable
+            # beside "dune" while a probe for the system prompt still reaches
+            # nothing.
             near_hits = {}
+            short_hits = {}
             for name, t in self.tools.items():
                 n = 0.0
                 for k in t["keywords"]:
-                    if len(k) < 7 or " " in k or ":" in k:
+                    if " " in k or ":" in k:
                         continue
-                    if any(len(w) >= 7 and self._edit_le(w, k, 1)
-                           for w in toks):
-                        n += len(k)
+                    if len(k) >= 7:
+                        if any(len(w) >= 7 and self._edit_le(w, k, 1)
+                               for w in toks):
+                            n += len(k)
+                    elif len(k) >= 4:
+                        if any(len(w) >= 4 and self._edit_le(w, k, 1)
+                               for w in toks):
+                            short_hits[name] = (short_hits.get(name, 0.0)
+                                                + 0.5 * len(k))
                 if n:
                     near_hits[name] = n
             if len(near_hits) == 1:
                 hits.update(near_hits)
+            elif not near_hits:
+                for name, sc in short_hits.items():
+                    t = self.tools.get(name) or {}
+                    named = any(_noun_rx(w).search(low)
+                                for w in ((t.get("nouns") or {})
+                                          .get("specific") or []))
+                    if named:
+                        hits[name] = sc
         if not hits:
             return None
         top = max(hits.values())
@@ -5500,8 +5558,14 @@ class ToolCtl:
                         # asking. Evidence from the data only: the shipped
                         # CONSTITUENTS set must not make an empty list ask
                         # about a material nobody has yet.
-                        material = next((w for w in mods if w in seen_mods),
-                                        None)
+                        # ... and once the person has answered what that kind
+                        # means here, the question is settled for every label
+                        # built on it, so the material stops asking (see
+                        # _label_settle)
+                        material = next(
+                            (w for w in mods
+                             if w in seen_mods and not self._kind_verdict(w)),
+                            None)
                         near = self._near_label(tool, name_f, label)
                         verdict = self._label_verdict(label)
                         # ask only while the answer is unknown: your own
