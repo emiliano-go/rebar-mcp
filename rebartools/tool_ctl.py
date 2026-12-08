@@ -4286,6 +4286,41 @@ class ToolCtl:
             sys.stderr.write("rebar totem event mirror failed: %s\n" % e)
             return None
 
+    # the store's MCP transport refills a token bucket at ten writes a second
+    # (TOTEM_MCP_RATE_PER_MIN in its own hardening layer), and the documentary
+    # mirror writes one memory per section: the owner's four books are 4492 of
+    # them, which is seven minutes of writes against a limit it used to walk
+    # straight into, losing 4245 of them with a line of stderr each. The mirror
+    # now spends a bounded slice of time per ingest, waits out the bucket instead
+    # of hammering it, and reports what it did not reach, so the next ingest
+    # continues where this one stopped.
+    DOC_MIRROR_SECONDS = 20.0
+    DOC_RETRIES = 3
+
+    @staticmethod
+    def _doc_tags(name, key):
+        """The two tags a document's sections carry, sized for the store.
+
+        Totem refuses a tag longer than 100 characters, and a book's filename
+        can be longer than that on its own: the Gallier volume's name is 208
+        characters, so every one of its sections failed to mirror and the file
+        was simply absent from documentary memory, with the only trace a line of
+        stderr per section. A name that fits keeps the tag it has always had, so
+        an existing archive is still recognised as already written; a name that
+        does not is folded to a slug and a digest of the full name, which keeps
+        two long names that share a prefix apart. The full name still rides in
+        metadata, which has no length limit.
+        """
+        plain = "doc:%s" % name
+        version = "%s:%s" % (plain, key)
+        if len(version) <= 80:
+            return plain, version
+        stem = os.path.basename(str(name or ""))
+        slug = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")[:40].strip("-")
+        digest = hashlib.sha256(stem.encode("utf-8", "replace")).hexdigest()[:8]
+        plain = "doc:%s:%s" % (slug or "document", digest)
+        return plain, "%s:%s" % (plain, key)
+
     def _documentary_memory(self, doc, sections, kept):
         """One memory per document section, carrying the anchor it came from.
 
@@ -4304,19 +4339,22 @@ class ToolCtl:
         import datetime
         c = self._totem()
         if c is None:
-            return {"written": 0, "files_skipped": 0, "reason": "totem off"}
+            return {"written": 0, "files_skipped": 0, "failed": 0,
+                    "deferred": 0, "reason": "totem off"}
         path_of = {}
         for p in kept:
             path_of[os.path.basename(p)] = p
         per_file = {}
         for s in sections or []:
             per_file.setdefault(s["file"], []).append(s)
-        written = skipped = 0
+        written = skipped = failed = deferred = 0
+        deadline = time.monotonic() + self.DOC_MIRROR_SECONDS
+        stopping = False
         for name in sorted(per_file):
             secs = per_file[name]
             key = hashlib.sha256(
                 b"".join(doc[s["start"]:s["end"]] for s in secs)).hexdigest()[:12]
-            tag = "doc:%s:%s" % (name, key)
+            file_tag, tag = self._doc_tags(name, key)
             try:
                 if c.memory_search(name, tags=[tag], limit=1,
                                    require_all_tags=True):
@@ -4345,25 +4383,48 @@ class ToolCtl:
                     name, (", " + where) if where else "")
                 statement = "%s%s: %s" % (
                     name, (" section " + where) if where else "", text[:400])
-                try:
-                    c.memory_create(
-                        "observation", title, statement,
-                        ["rebar", "memory:documentary", "doc:" + name, tag],
-                        metadata={"rebar": True, "rebar_user": self.user,
-                                  "kind": "documentary", "file": name,
-                                  "section": where,
-                                  "anchor": [s["start"], s["end"]],
-                                  "chars": len(text),
-                                  "observation":
-                                  "a section of a document the owner ingested, "
-                                  "kept with the file and the byte range it was "
-                                  "read from"},
-                        asserted_by="runtime", valid_from=stamp)
-                except Exception as e:
-                    sys.stderr.write("rebar documentary mirror failed: %s\n" % e)
+                if stopping or time.monotonic() > deadline:
+                    # the bucket is empty or the slice is spent. The section is
+                    # not lost: the next ingest skips what is already written and
+                    # carries on from here, which is why this is counted apart
+                    # from a failure.
+                    stopping = True
+                    deferred += 1
                     continue
-                written += 1
-        return {"written": written, "files_skipped": skipped}
+                for attempt in range(self.DOC_RETRIES):
+                    try:
+                        c.memory_create(
+                            "observation", title, statement,
+                            ["rebar", "memory:documentary", file_tag, tag],
+                            metadata={"rebar": True, "rebar_user": self.user,
+                                      "kind": "documentary", "file": name,
+                                      "section": where,
+                                      "anchor": [s["start"], s["end"]],
+                                      "chars": len(text),
+                                      "observation":
+                                      "a section of a document the owner "
+                                      "ingested, kept with the file and the "
+                                      "byte range it was read from"},
+                            asserted_by="runtime", valid_from=stamp)
+                        written += 1
+                        break
+                    except Exception as e:
+                        rate = "rate limit" in str(e)
+                        if rate and attempt + 1 < self.DOC_RETRIES:
+                            # ten writes a second is the refill, so this is a
+                            # wait and not a failure
+                            time.sleep(0.12)
+                            continue
+                        if rate:
+                            stopping = True
+                            deferred += 1
+                        else:
+                            failed += 1
+                            sys.stderr.write(
+                                "rebar documentary mirror failed: %s\n" % e)
+                        break
+        return {"written": written, "files_skipped": skipped,
+                "failed": failed, "deferred": deferred}
 
     def _totem_mirror_create(self, tool, rec):
         c = self._totem()
