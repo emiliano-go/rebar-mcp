@@ -450,6 +450,21 @@ def _vocabulary(spec):
     return words
 
 
+def store_forms(tool, spec):
+    """The words that name a store rather than a thing it holds."""
+    forms = set()
+    name = str((spec or {}).get("name") or tool or "").strip().lower()
+    if name:
+        forms.add(name)
+        forms.add(name[:-1] if name.endswith("s") else name + "s")
+    forms.update(re.findall(r"[a-z]+",
+                            str((spec or {}).get("label") or "").lower()))
+    archive = str((spec or {}).get("archive") or "").strip().lower()
+    if archive.endswith(".json"):
+        forms.add(archive[:-5])
+    return {f for f in forms if f}
+
+
 def names_the_store(word, tool, spec):
     """Whether a word is the tool's own name rather than a thing it should hold.
 
@@ -464,19 +479,24 @@ def names_the_store(word, tool, spec):
     requires a coffee record before it is spoken.
     """
     word = (word or "").strip().lower()
-    if not word:
+    return bool(word) and word in store_forms(tool, spec)
+
+
+def misspells_the_store(word, tool, spec):
+    """Whether a word is the store's own name with a slip in it.
+
+    "what is on my shoping list" narrows to "shoping", which is not the store's
+    name, so the word became a subject the store could not find and the store
+    refused the one question it exists to answer. A name typed with a doubled
+    letter is still the name, and the tolerance is the one the subject reader
+    already applies to "meetinggs". Reading it costs nothing to check either:
+    naming the store means no row has to exist, so a wrong reading here cannot
+    put a record in an answer.
+    """
+    w = (word or "").strip().lower()
+    if not w:
         return False
-    forms = set()
-    name = str((spec or {}).get("name") or tool or "").strip().lower()
-    if name:
-        forms.add(name)
-        forms.add(name[:-1] if name.endswith("s") else name + "s")
-    forms.update(re.findall(r"[a-z]+",
-                            str((spec or {}).get("label") or "").lower()))
-    archive = str((spec or {}).get("archive") or "").strip().lower()
-    if archive.endswith(".json"):
-        forms.add(archive[:-5])
-    return word in forms
+    return any(f != w and _slip(w, f) for f in store_forms(tool, spec))
 
 
 def slips_apart(a, b):
@@ -516,23 +536,40 @@ def could_be_a_slip(word, tool, spec, cands=()):
     w = (word or "").strip().lower()
     if not w:
         return False
-    forms = set()
-    name = str((spec or {}).get("name") or tool or "").strip().lower()
-    if name:
-        forms.add(name)
-        forms.add(name[:-1] if name.endswith("s") else name + "s")
-    forms.update(re.findall(r"[a-z]+",
-                            str((spec or {}).get("label") or "").lower()))
-    archive = str((spec or {}).get("archive") or "").strip().lower()
-    if archive.endswith(".json"):
-        forms.add(archive[:-5])
-    forms.update(_vocabulary(spec))
+    forms = store_forms(tool, spec) | _vocabulary(spec)
     for row in cands or ():
         for key in ("item", "title", "name"):
             v = str(row.get(key) or "").strip().lower()
             if v:
                 forms.update(re.findall(r"[a-z]+", v))
     return any(slips_apart(w, f) for f in forms if f)
+
+
+def slip_readings(word, rows, keys=("item", "title", "name")):
+    """The values a misspelled word could have been reaching for.
+
+    "how much did i spend on taxii" names a word the store does not hold and a
+    word one letter from one it does. Refusing it is honest and useless: the
+    person doubled a letter, and the answer they wanted is a query away. So the
+    words the records hold are put within reach of it, with the same tolerance
+    the subject reader already uses for "meetinggs".
+
+    Returning every candidate rather than the best one keeps the decision where
+    it belongs: one candidate is a reading, and two are a choice this engine has
+    no basis for, which is what gets refused - and the refusal names them, so a
+    word it could not read still tells the person what it nearly said.
+    """
+    w = (word or "").strip().lower()
+    if not w:
+        return set()
+    near = set()
+    for row in rows or ():
+        for key in keys:
+            for piece in re.findall(r"[a-z]+",
+                                    str(row.get(key) or "").strip().lower()):
+                if piece != w and _slip(w, piece):
+                    near.add(piece)
+    return near
 
 
 def subject_word(text, known):
@@ -9209,10 +9246,15 @@ class ToolCtl:
                 # the word is the column this question already uses, so it names
                 # no subject the store is missing
                 word = None
-            if word and names_the_store(word, tool, t):
+            if word and (names_the_store(word, tool, t)
+                         or misspells_the_store(word, tool, t)):
                 # the word names this store, so it is not a subject the store
                 # cannot find: "what is on my shopping list" was answered with
-                # "nothing here is about shopping"
+                # "nothing here is about shopping". A name with a slip in it is
+                # still the name, and the store refused "what is on my shoping
+                # list" for a subject that never existed. Reading it here cannot
+                # put a record in an answer, because naming the store is what
+                # leaves every row of it in place.
                 word = None
             if word and early is None and word in _vocabulary(t):
                 # a listing asks this store for its own contents, and a word the
@@ -9225,6 +9267,22 @@ class ToolCtl:
                 narrowed = [r for r in cands
                             if word in str(r.get("item",
                                                  r.get("title", ""))).lower()]
+                near = set() if narrowed else slip_readings(word, cands)
+                if not narrowed and len(near) == 1:
+                    # exactly one word the records hold is within reach of the
+                    # one that was typed, so this is a misspelling and the rows
+                    # behind that word are the rows the question is about. The
+                    # reading is said out loud in the answer, because a figure
+                    # computed from rows the person did not spell is a figure
+                    # they have to be able to audit.
+                    read_as = next(iter(near))
+                    narrowed = [r for r in cands
+                                if read_as in str(r.get("item",
+                                                        r.get("title",
+                                                              ""))).lower()]
+                    if narrowed:
+                        fields["_narrowed_read"] = word
+                        word = read_as
                 if not narrowed:
                     # A word the store cannot place is either a subject it does
                     # not hold or a misspelling of something it does, and only
@@ -9234,6 +9292,16 @@ class ToolCtl:
                     # offered: "what is on my shoping list" was refused for a
                     # subject that never existed, while the store held the list
                     # under a name one slip away.
+                    # When several words are within reach there is nothing to
+                    # choose with, so they are named: a refusal that lists what
+                    # it nearly read is a question the person can answer, and a
+                    # refusal that says only "nothing here" leaves them to guess
+                    # at their own typo.
+                    if len(near) > 1:
+                        say = ((" The records hold %s and I cannot tell which "
+                                "you meant.") % " or ".join(sorted(near)[:3]))
+                    else:
+                        say = ""
                     return {"status": "abstain",
                             "reason": ("no_subject"
                                        if could_be_a_slip(word, tool, t, cands)
@@ -9242,8 +9310,8 @@ class ToolCtl:
                             "advice": ("nothing here is about %s, so there is "
                                        "no such figure to give. Ask for the "
                                        "total on its own and I will give you "
-                                       "the %d record(s) held."
-                                       % (word, len(cands)))}
+                                       "the %d record(s) held.%s"
+                                       % (word, len(cands), say))}
                 cands = narrowed
                 mode = "act"
                 fields["_narrowed_to"] = word
@@ -9312,6 +9380,13 @@ class ToolCtl:
                 # part of the archive is never taken for the whole of it
                 out["note"] = ("only records that mention %s" %
                                fields["_narrowed_to"])
+                if fields.get("_narrowed_read"):
+                    # a word read as another is said out loud: the person has to
+                    # see that the figure came from rows they did not spell, or
+                    # a typo quietly becomes a different question
+                    out["note"] += (" (%s is a misspelling; read as %s)" %
+                                    (fields["_narrowed_read"],
+                                     fields["_narrowed_to"]))
             money_f = next((f for f, ty in t["fields"].items()
                             if ty == "money"), None)
             if money_f:
