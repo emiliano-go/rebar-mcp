@@ -479,6 +479,62 @@ def names_the_store(word, tool, spec):
     return word in forms
 
 
+def slips_apart(a, b):
+    """Whether two words are one slip apart: one insertion, deletion or swap.
+
+    A ruling rather than a fuzzy score, and the caller only uses it to decide
+    whether a word the store could not place is worth offering to the repairer.
+    Being generous here cannot put a wrong record into an answer: it can only
+    let the decoder propose, and the gates still decide.
+    """
+    a, b = (a or "").strip().lower(), (b or "").strip().lower()
+    if not a or not b or a == b:
+        return False
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(1 for x, y in zip(a, b) if x != y) == 1
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i:] == b[i + 1:]
+
+
+def could_be_a_slip(word, tool, spec, cands=()):
+    """Whether a word the store could not place is a misspelling of its own.
+
+    "what is on my shoping list" narrows to "shoping", which names no row and is
+    not the store's name, so the turn was refused as if the subject had never
+    existed. The store's name, the words it declares, and the values it already
+    holds are what the person could have meant, and a word one slip from any of
+    them is a misspelling rather than a subject the store is missing. Only the
+    repairer can mend a misspelling, so the refusal has to be the kind of
+    refusal that reaches it.
+    """
+    w = (word or "").strip().lower()
+    if not w:
+        return False
+    forms = set()
+    name = str((spec or {}).get("name") or tool or "").strip().lower()
+    if name:
+        forms.add(name)
+        forms.add(name[:-1] if name.endswith("s") else name + "s")
+    forms.update(re.findall(r"[a-z]+",
+                            str((spec or {}).get("label") or "").lower()))
+    archive = str((spec or {}).get("archive") or "").strip().lower()
+    if archive.endswith(".json"):
+        forms.add(archive[:-5])
+    forms.update(_vocabulary(spec))
+    for row in cands or ():
+        for key in ("item", "title", "name"):
+            v = str(row.get(key) or "").strip().lower()
+            if v:
+                forms.update(re.findall(r"[a-z]+", v))
+    return any(slips_apart(w, f) for f in forms if f)
+
+
 def subject_word(text, known):
     """The thing a question is about, when it names one this tool has not seen.
 
@@ -9170,7 +9226,18 @@ class ToolCtl:
                             if word in str(r.get("item",
                                                  r.get("title", ""))).lower()]
                 if not narrowed:
-                    return {"status": "abstain", "reason": "no_record",
+                    # A word the store cannot place is either a subject it does
+                    # not hold or a misspelling of something it does, and only
+                    # the repairer can tell those apart. Refusing both as
+                    # "no_record" put the misspellings where nothing would look
+                    # at them, and that reason is not one the repairer is
+                    # offered: "what is on my shoping list" was refused for a
+                    # subject that never existed, while the store held the list
+                    # under a name one slip away.
+                    return {"status": "abstain",
+                            "reason": ("no_subject"
+                                       if could_be_a_slip(word, tool, t, cands)
+                                       else "no_record"),
                             "tool": tool,
                             "advice": ("nothing here is about %s, so there is "
                                        "no such figure to give. Ask for the "
