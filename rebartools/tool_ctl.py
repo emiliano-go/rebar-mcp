@@ -2589,15 +2589,15 @@ class ToolCtl:
         return None
 
     def _plan_if_parts(self, text):
-        """Find an 'if' that is not the whole request.
+        """Find a conditional, wherever it sits in the request.
 
-        Returns (head, cond, action) when a conditional follows some other
-        clause, None otherwise. A leading 'if' is left to _plan_conditional,
-        which resolves it before any plan exists."""
+        Returns (head, cond, action), where head is empty for a leading 'if'.
+        A comma-shaped leading conditional is resolved earlier by
+        _plan_conditional; this catches the 'if X then Y' shape it declines,
+        which otherwise falls through to the splitter and answers with
+        'nothing on record' instead of asking about the condition."""
         for m in re.finditer(r"\bif\b", text, re.IGNORECASE):
             pos = m.start()
-            if not text[:pos].strip(" ,;:."):
-                continue        # a leading conditional, not this path
             tail = text[pos:]
             for rx in PLAN_IF_RES:
                 cm = rx.match(tail)
@@ -2635,8 +2635,10 @@ class ToolCtl:
                               "write something. Drop the 'if' to run it, "
                               "or restate the condition as a question."
                               % cond}
-        steps = [{"text": h, "status": "pending", "result": None}
-                 for h in (self._plan_split(head) or [head])]
+        steps = []
+        if head:
+            steps.extend({"text": h, "status": "pending", "result": None}
+                         for h in (self._plan_split(head) or [head]))
         steps.append({"text": "if " + cond, "status": "pending",
                       "result": None, "kind": "condition", "cond": cond})
         for a in (self._plan_split(action) or [action]):
@@ -2736,9 +2738,13 @@ class ToolCtl:
         # the thing is on record, and the lookup already answered that.
         # Comparing the completion verb as if it were a value would call a
         # thing that IS there a mismatch.
-        if re.match(r"^(?:added|created|logged|recorded|bought|ordered|"
-                    r"there|present|done|set|tracked|complete|completed|"
-                    r"on the list|in the list|on my list|in my list)\b", low):
+        if (re.match(r"^(?:added|created|logged|recorded|bought|ordered|"
+                     r"there|present|done|set|tracked|complete|completed)\b",
+                     low)
+                or re.match(r"^(?:on|in|at)\s+(?:my|the|your|our)\b", low)):
+            # a completion verb or a location phrase ('on my shopping list',
+            # 'in the fridge') asks whether the thing is there, and the
+            # lookup already answered that
             return (True, "on record: %s" % subj)
         d = self._rec_date(rec)
         from datetime import datetime, timedelta
