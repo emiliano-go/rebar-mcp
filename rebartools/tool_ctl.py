@@ -523,6 +523,21 @@ def _now_aware():
     import datetime
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
+
+def _now_window():
+    """Now with the offset and the microseconds, for a validity window's edge.
+
+    A window closed at the instant it opened is not a window at all, and the
+    store refuses one: it validates that the end is later than the start. Seconds
+    are too coarse for that, because a correction made in the same second as the
+    statement it replaces would ask the store to close a window of zero length
+    and be told no, leaving the replaced value open-ended and answering questions
+    about now.
+    """
+    import datetime
+    return datetime.datetime.now().astimezone().isoformat(
+        timespec="microseconds")
+
 DOCS_RE = re.compile(
     r"\b(?:read|load|ingest|index|open)\s+(?:the\s+|my\s+)?(?:whole\s+|entire\s+)?"
     r"(?:docs?|documents?|files?|notes?|archive|folder|directory|markdown|"
@@ -3863,24 +3878,56 @@ class ToolCtl:
             return None
 
     def _totem_mirror_update(self, tool, rec):
+        """A corrected fact becomes a successor, and the old one keeps its past.
+
+        Overwriting the statement in place was simpler and destroyed exactly the
+        thing a correction is about. The reason string said supersede while the
+        earlier value was gone, so the only surviving history was this tool's own
+        copy of the record, and the store could not answer "what did I say it was
+        before" at all: the older value had stopped existing rather than stopped
+        being true.
+        """
         if not rec:
             return None
         c = self._totem()
         if c is None:
             return None
-        mid = rec.get("totem_id")
+        old = rec.get("totem_id")
+        title = rec.get("title", rec.get("item", rec["id"]))
+        stamp = _now_window()
         try:
-            if mid:
-                title = rec.get("title", rec.get("item", rec["id"]))
-                return c.memory_update(
-                    mid, statement=self._totem_statement(rec),
-                    metadata={"rebar": True, "rebar_user": self.user,
-                              "topic": title, "value": rec.get("value", ""),
-                              "observation":
-                              "user-stated personal fact, taught via the "
-                              "REBAR facts tool"},
-                    reason="rebar supersede by user:%s" % self.user)
-            return self._totem_mirror_create(tool, rec)
+            r = c.memory_create(
+                "observation",
+                "rebar fact: %s (user:%s)" % (title, self.user),
+                self._totem_statement(rec),
+                ["rebar", "memory:factual", "fact", "user:" + self.user,
+                 "topic:" + title],
+                metadata={"rebar": True, "rebar_user": self.user,
+                          "topic": title, "value": rec.get("value", ""),
+                          "observation":
+                          "user-stated personal fact, taught via the "
+                          "REBAR facts tool"},
+                asserted_by="user", valid_from=stamp, supersedes_id=old)
+            mid = r.get("id") if isinstance(r, dict) else None
+            if not mid:
+                return None
+            if old:
+                # close the window the older value was true for, so a question
+                # about now stops there while a question about before still
+                # reaches it; without this the store would return both values as
+                # current, which its own search does even for stale rows
+                try:
+                    c.memory_update(old, valid_to=stamp,
+                                    reason="rebar superseded by %s" % mid)
+                except Exception as e:
+                    sys.stderr.write("rebar totem close failed: %s\n" % e)
+            records = self._load(tool)
+            for x in records:
+                if x["id"] == rec["id"]:
+                    x["totem_id"] = mid
+            self._save(tool, records)
+            rec["totem_id"] = mid
+            return mid
         except Exception as e:
             sys.stderr.write("rebar totem mirror update failed: %s\n" % e)
             return None
