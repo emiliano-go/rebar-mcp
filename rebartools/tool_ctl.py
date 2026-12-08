@@ -3753,7 +3753,8 @@ class ToolCtl:
                 "observation",
                 "rebar fact: %s (user:%s)" % (title, self.user),
                 self._totem_statement(rec),
-                ["rebar", "fact", "user:" + self.user, "topic:" + title],
+                ["rebar", "memory:factual", "fact", "user:" + self.user,
+                 "topic:" + title],
                 metadata={"rebar": True, "rebar_user": self.user,
                           "topic": title, "value": rec.get("value", ""),
                           "observation":
@@ -3835,7 +3836,8 @@ class ToolCtl:
                 "memory": "procedural", "label": lab, "verdict": verdict,
                 "observation":
                 "a labelling rule the owner settled by answering a question"}
-        tags = ["rebar", "procedure", "user:" + self.user, "label:" + lab]
+        tags = ["rebar", "memory:procedural", "procedure",
+                "user:" + self.user, "label:" + lab]
         try:
             mid = None
             for it in (c.memory_search(query=lab, tags=["rebar", "procedure"],
