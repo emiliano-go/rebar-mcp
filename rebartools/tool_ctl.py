@@ -61,6 +61,7 @@ import sys
 import threading
 
 from . import capture
+from . import jsonl
 from . import rebar_access
 from . import rebar_window
 
@@ -430,13 +431,55 @@ JOIN_STOP = set("what which where when why how who whose does did doing is "
                 "mean means work works working".split())
 
 
+# Routing is the hot path: a turn spent 1.4ms in route(), 38% of it inside
+# _edit_le and a further slice rebuilding the same keyword regex, because the
+# vocabulary is fixed and every turn asks the same questions about the same
+# words. These caches hold the answers. Bounded, since the keys include user
+# text: a blown cache costs one recomputation, never a wrong verdict.
+_RX_CACHE = {}
+_SLIP_CACHE = {}
+
+
 def _noun_rx(w):
     # article-tolerant noun matcher: "submit the timesheet" must match the
     # noun "submit timesheet" - users insert the/my/a inside noun phrases.
     # whitespace is MANDATORY between the noun's words (a bare-space
     # separator made plain nouns unmatchable)
-    return re.compile(r"\b%s\b" % r"(?:\s+(?:the\s+|my\s+|a\s+|an\s+|your\s+)?)?".join(
-        re.escape(p) for p in w.split()))
+    rx = _RX_CACHE.get(w)
+    if rx is None:
+        rx = re.compile(r"\b%s\b" % r"(?:\s+(?:the\s+|my\s+|a\s+|an\s+|your\s+)?)?".join(
+            re.escape(p) for p in w.split()))
+        _RX_CACHE[w] = rx
+    return rx
+
+
+def _kw_rx(k):
+    """The word-boundary matcher for one keyword, compiled once per keyword."""
+    rx = _RX_CACHE.get("\x00" + k)
+    if rx is None:
+        rx = re.compile(r"\b%s\b" % re.escape(k))
+        _RX_CACHE["\x00" + k] = rx
+    return rx
+
+
+def _one_edit(w, k):
+    """One damerau edit apart, memoised: the same pair recurs every turn."""
+    hit = _SLIP_CACHE.get(("e", w, k))
+    if hit is None:
+        hit = ToolCtl._edit_le(w, k, 1)
+        if len(_SLIP_CACHE) > 40000:
+            _SLIP_CACHE.clear()
+        _SLIP_CACHE[("e", w, k)] = hit
+    return hit
+
+
+def _one_slip(w, k):
+    """One slip of the keyboard: a damerau edit or an adjacent transposition."""
+    hit = _SLIP_CACHE.get(("s", w, k))
+    if hit is None:
+        hit = bool(_one_edit(w, k) or ToolCtl._swap_within(w, k))
+        _SLIP_CACHE[("s", w, k)] = hit
+    return hit
 
 
 def pure_confirm(text):
@@ -1143,9 +1186,9 @@ class ToolCtl:
             fh.close()
 
     def _journal(self, tool, action, before, after):
-        with open(self._path(tool, "journal"), "a") as fh:
-            fh.write(json.dumps({"tool": tool, "action": action,
-                                 "before": before, "after": after}) + "\n")
+        jsonl.append(self._path(tool, "journal"),
+                     {"tool": tool, "action": action,
+                      "before": before, "after": after})
 
     # ---------- registry API: users grow the model at runtime ----------
     # Model: tool DEFINITIONS are shared (one registry file, every user
@@ -1166,10 +1209,9 @@ class ToolCtl:
         self._gram_cache = None  # grammar tokens changed with it
 
     def _journal_registry(self, action, spec):
-        with open(os.path.join(self.data, "journal_registry.jsonl"), "a") as fh:
-            fh.write(json.dumps({"action": action, "spec": spec,
-                                "user": self.user,
-                                "when": BASE_DATE}) + "\n")
+        jsonl.append(os.path.join(self.data, "journal_registry.jsonl"),
+                     {"action": action, "spec": spec,
+                      "user": self.user, "when": BASE_DATE})
 
     def register_tool(self, spec):
         """Install a validated tool spec at runtime. Returns a response
@@ -1838,6 +1880,11 @@ class ToolCtl:
             pprev, prev = prev, cur
         return prev[-1] <= k
 
+    def _named_by_noun(self, t, low):
+        """True when one of the tool's own specific nouns names it here."""
+        return any(_noun_rx(w).search(low)
+                   for w in ((t.get("nouns") or {}).get("specific") or []))
+
     def route(self, text):
         low = text.lower()
         toks = [w for w in re.split(r"[^a-z0-9:/]+", low) if w]
@@ -1849,13 +1896,27 @@ class ToolCtl:
             # specific than a 4-char token like 'unit'). Strong (name)
             # hits still weigh 2x base, distinctive-token 1.5x, shared 1x
             n = 0.0
+            strong = t.get("strong_keywords", [])
             for k in t["keywords"]:
-                if re.search(r"\b%s\b" % re.escape(k), low):
+                if _kw_rx(k).search(low):
                     n += (1.5 if k in uniq else 1.0) * len(k)
-            fuzzy = 0.0
-            for k in t.get("strong_keywords", []):
-                if re.search(r"\b%s\b" % re.escape(k), low):
+            exact = set()
+            for k in strong:
+                if _kw_rx(k).search(low):
                     n += 2.0 * len(k)
+                    exact.add(k)
+            # A slip only counts where the tool is otherwise named, by an
+            # exact keyword or by one of its own nouns: "does" is one slip
+            # from "dose", and a question about giraffes must not reach the
+            # medicine cabinet on that alone. So ask that FIRST and skip the
+            # slip scan for the tools the answer cannot be about: the scan
+            # walks an edit matrix per token per keyword, and it was 38% of
+            # the whole turn for evidence that was then thrown away.
+            if not n and not self._named_by_noun(t, low):
+                continue
+            fuzzy = 0.0
+            for k in strong:
+                if k in exact:
                     continue
                 # One slip of the keyboard is still this keyword's evidence,
                 # at half weight: "sped"/"speend"/"spned" are "spend", and
@@ -1865,19 +1926,10 @@ class ToolCtl:
                 # ordinary words ("eating" is two from "meeting") - and weak
                 # keywords get no tolerance at all.
                 if len(k) >= 4 and " " not in k and any(
-                        self._edit_le(w, k, 1) or ToolCtl._swap_within(w, k)
-                        for w in toks):
+                        _one_slip(w, k) for w in toks):
                     fuzzy += 1.0 * len(k)
             if fuzzy:
-                # a slip only counts where the tool is otherwise named, by an
-                # exact keyword or by one of its own nouns. "does" is one slip
-                # from "dose", and a question about giraffes must not reach
-                # the medicine cabinet on that alone.
-                named = bool(n) or any(
-                    _noun_rx(w).search(low)
-                    for w in ((t.get("nouns") or {}).get("specific") or []))
-                if named:
-                    n += fuzzy
+                n += fuzzy
             if n:
                 hits[name] = n
         if not hits:
@@ -1900,12 +1952,10 @@ class ToolCtl:
                     if " " in k or ":" in k:
                         continue
                     if len(k) >= 7:
-                        if any(len(w) >= 7 and self._edit_le(w, k, 1)
-                               for w in toks):
+                        if any(len(w) >= 7 and _one_edit(w, k) for w in toks):
                             n += len(k)
                     elif len(k) >= 4:
-                        if any(len(w) >= 4 and self._edit_le(w, k, 1)
-                               for w in toks):
+                        if any(len(w) >= 4 and _one_edit(w, k) for w in toks):
                             short_hits[name] = (short_hits.get(name, 0.0)
                                                 + 0.5 * len(k))
                 if n:
@@ -4308,10 +4358,9 @@ class ToolCtl:
         fp = os.path.join(ddir, now.strftime("%Y-%m-%d_%H%M") + ".txt")
         with open(fp, "w") as f:
             f.write(text + "\n")
-        with open(os.path.join(self.data, "jobs_journal.jsonl"), "a") as f:
-            f.write(json.dumps({
-                "ts": now.isoformat(timespec="seconds"), "job": job["id"],
-                "kind": job["kind"], "file": fp}) + "\n")
+        jsonl.append(os.path.join(self.data, "jobs_journal.jsonl"),
+                     {"ts": now.isoformat(timespec="seconds"),
+                      "job": job["id"], "kind": job["kind"], "file": fp})
         return fp
 
     def run_due_jobs(self, now=None):

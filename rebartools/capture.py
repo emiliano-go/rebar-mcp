@@ -23,6 +23,11 @@ import os
 import sys
 import time
 
+try:
+    from . import jsonl
+except ImportError:                   # run as a script, not as a package
+    import jsonl
+
 ACCEPTED = "accepted"
 VERDICTS = (ACCEPTED, "rejected", "copy_rejected", "no_proposal")
 
@@ -48,8 +53,7 @@ def record(text, reason, verdict, proposal=None, replay=None):
         d = os.path.dirname(os.path.abspath(p))
         if d and not os.path.isdir(d):
             os.makedirs(d)
-        with open(p, "a") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        jsonl.append(p, row)
     except Exception as e:  # never break a turn over a journal write
         sys.stderr.write("rebar capture failed: %s\n" % e)
         return None
