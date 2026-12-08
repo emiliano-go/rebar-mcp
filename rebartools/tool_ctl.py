@@ -370,6 +370,18 @@ def _now_stamp():
     import datetime
     return datetime.datetime.now().isoformat(timespec="microseconds")
 
+
+def _now_aware():
+    """Now with the machine's UTC offset, for a store that orders instants.
+
+    The readable stamps here are naive local times, which is fine on disk and
+    fatal in a store that compares instants: a naive value next to an aware one
+    raises and takes the query with it. An event says when it happened in
+    absolute time, so it carries the offset the machine runs in.
+    """
+    import datetime
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
 DOCS_RE = re.compile(
     r"\b(?:read|load|ingest|index|open)\s+(?:the\s+|my\s+)?(?:whole\s+|entire\s+)?"
     r"(?:docs?|documents?|files?|notes?|archive|folder|directory|markdown|"
@@ -1239,6 +1251,12 @@ class ToolCtl:
         jsonl.append(self._path(tool, "journal"),
                      {"tool": tool, "action": action,
                       "before": before, "after": after})
+        # Episodic memory is written here because every mutation ends here,
+        # which keeps the writer in one place instead of one per action.
+        try:
+            self._totem_mirror_event(tool, action, before, after)
+        except Exception as e:
+            sys.stderr.write("rebar totem event mirror failed: %s\n" % e)
 
     # ---------- registry API: users grow the model at runtime ----------
     # Model: tool DEFINITIONS are shared (one registry file, every user
@@ -3458,6 +3476,57 @@ class ToolCtl:
     def _totem_statement(self, rec):
         title = rec.get("title", rec.get("item", rec["id"]))
         return "%s's %s is %s" % (self.user, title, rec.get("value", ""))
+
+    def _totem_mirror_event(self, tool, action, before, after):
+        """One memory per mutation: what happened, when, to which record.
+
+        Episodic memory is the journal in the store a person can search, so it
+        is written where every mutation already passes. A tool that mirrors its
+        records directly is skipped, because its record is already there and an
+        event would be a second copy of the same fact. A Totem failure stays a
+        note on stderr: the archive is still the truth.
+        """
+        if os.environ.get("REBAR_TOTEM_EPISODIC", "1") != "1":
+            return None
+        if (self.tools.get(tool) or {}).get("totem_mirror"):
+            return None
+        c = self._totem()
+        if c is None:
+            return None
+        rec = after or before or {}
+        rid = str(rec.get("id", "?"))
+        named = [str(rec[k]) for k in ("title", "item", "name", "person")
+                 if rec.get(k)]
+        past = {"create": "added", "edit": "changed",
+                "delete": "removed"}.get(action, action)
+        # The event happened when the journal row was written: a create or an
+        # edit is happening now, and a deletion certainly is. The record's own
+        # stamps are naive local times and a store that orders instants refuses
+        # to compare those, so the event carries the machine's offset instead of
+        # copying a field.
+        stamp = _now_aware()
+        statement = "%s %s %s %s%s" % (
+            self.user, past, tool.replace("_", " "),
+            ", ".join(named) or rid,
+            (" on " + str(stamp)) if stamp else "")
+        try:
+            return c.memory_create(
+                "observation",
+                "rebar event: %s %s %s" % (tool, action, rid),
+                statement,
+                ["rebar", "memory:episodic", "tool:" + tool,
+                 "action:" + action, "user:" + self.user],
+                metadata={"rebar": True, "rebar_user": self.user,
+                          "kind": "episodic", "tool": tool,
+                          "action": action, "record": rid,
+                          "observation":
+                          "an event in the owner's own tools, written by the "
+                          "journal so it can be recalled by tool and moment"},
+                asserted_by="runtime",
+                valid_from=stamp)
+        except Exception as e:
+            sys.stderr.write("rebar totem event mirror failed: %s\n" % e)
+            return None
 
     def _totem_mirror_create(self, tool, rec):
         c = self._totem()
