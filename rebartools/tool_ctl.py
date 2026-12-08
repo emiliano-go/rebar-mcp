@@ -4320,6 +4320,26 @@ class ToolCtl:
             return None
         return self._docs_ingest(path, bool(DOCS_ALL_RE.search(text)))
 
+    def _personal_ask(self, text):
+        """True when the turn asks about the user's own records.
+
+        "what is my wifi", "where is my passport", "how many meds do I
+        take": the answer can only come from the user's own store, so a web
+        result is never an acceptable source for it. A miss on one of these
+        is an honest abstain, not a reason to go looking on the internet.
+        """
+        low = re.sub(r"\s+", " ", (text or "").lower()).strip()
+        if not re.search(r"\b(?:my|our|mine|ours)\b", low):
+            return False
+        if re.match(r"^(?:what|who|where|when|which|whose)"
+                    r"(?:'s|\s+(?:is|are|was|were))\b", low):
+            return True
+        if re.match(r"^how (?:many|much)\b[^?]*\b(?:do|does|did|have)\b", low):
+            return True
+        if re.match(r"^(?:show|list|tell) (?:me )?(?:my|our)\b", low):
+            return True
+        return False
+
     def _web_answer(self, text):
         """Fetch-and-condense web lookup (web_fetch.condense). Abstains
         honestly when the proxy is down or returns nothing; never
@@ -5368,6 +5388,17 @@ class ToolCtl:
                 # routing nor the decoder could place leaves for the web
                 # instead of a dead-end refusal. The lookup is read-only,
                 # cited, and never fired for a one-word junk fragment.
+                if (isinstance(r, dict) and r.get("status") == "abstain"
+                        and r.get("reason") == "no_tool"
+                        and self._personal_ask(text)):
+                    # a personal question is never answered from the open
+                    # internet. With nothing on record the honest reply is
+                    # that nothing is on record, and the trace says so.
+                    return {"status": "abstain", "reason": "no_record",
+                            "detail": ("nothing in your records mentions "
+                                       "that"),
+                            "note": ("asks about your own records, so it is "
+                                     "not answered from the web")}
                 if (self._auto_web and isinstance(r, dict)
                         and r.get("status") == "abstain"
                         and r.get("reason") == "no_tool"):
