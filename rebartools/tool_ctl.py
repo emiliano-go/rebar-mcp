@@ -229,6 +229,16 @@ def qualifier_word(text):
 TOPIC_TAIL_WORDS = {"fact", "facts", "info", "information", "record",
                     "records", "note", "notes", "detail", "details", "value"}
 
+# Words that name an aspect of a thing rather than the thing: "my sister's name"
+# asks about the sister and calls the name the aspect wanted, and without the
+# apostrophe the same word can sit straight after the subject ("my sister name").
+# They shift the subject only when something comes before them, so "what is my
+# name" still asks about a fact titled name.
+ASPECT_WORDS = {"name", "number", "code", "address", "phone", "email", "date",
+                "url", "id", "status", "price", "cost", "colour", "color",
+                "size", "password", "pin", "title", "model", "brand",
+                "version", "amount", "total", "count"}
+
 
 def possessive_tail(text):
     """The subject of the "my ..." phrase, or None when there is no phrase.
@@ -238,13 +248,28 @@ def possessive_tail(text):
     has to reach a stored title, which is the rule _facts_first already applies
     to what-is questions; the query path needed it too, because a topic word the
     tool declares was enough to exempt the turn and list the whole store.
+
+    Two shapes are not "last word" and reading them that way asked the store for
+    a record it never held: an apostrophe marks the owner rather than what is
+    owned ("my sister's name" is about the sister), and an aspect word names the
+    part of the thing wanted rather than the thing ("my plate number" is about
+    the plate). Both were measured wrong on 08/12/26, when "what is my sister's
+    name" refused a fact the store was holding.
     """
     m = re.search(r"\bmy\s+([^.?!,;]+)", (text or "").lower())
     if not m:
         return None
-    words = [w for w in re.findall(r"[a-z0-9]+", m.group(1))
+    phrase = m.group(1)
+    owns = re.search(r"([a-z0-9]+)\s*['\u2019]s?\b", phrase)
+    if owns:
+        return owns.group(1)
+    words = [w for w in re.findall(r"[a-z0-9]+", phrase)
              if w not in TOPIC_TAIL_WORDS]
-    return words[-1] if words else None
+    if not words:
+        return None
+    if len(words) > 1 and words[-1] in ASPECT_WORDS:
+        return words[-2]
+    return words[-1]
 
 
 # Words that shape a question rather than name the thing it is about. A
@@ -9062,6 +9087,29 @@ class ToolCtl:
             fb = self._totem_fallback(tool, ident_text)
             if fb is not None:
                 return fb
+            # A store that holds nothing about the subject the sentence names is
+            # not the same as a question with no answer: the documents may speak
+            # to it, and the facts store is where an owner's own words are kept,
+            # so a subject it never taught is a question about the world. Only a
+            # question that names its own subject qualifies - the same possessive
+            # reading the query path uses - so "what do i have on record" still
+            # refuses instead of becoming a search of the archive, and only when
+            # an archive is already loaded, so a refusal never loads one.
+            subject = possessive_tail(text)
+            if (action == "query" and tool == "facts" and subject
+                    and self.docs is not None):
+                da = self._docs_answer(text)
+                if da is not None and da.get("status") == "done":
+                    da["handoff"] = {"from": tool,
+                                     "why": "%s holds no record of %s"
+                                            % (tool, subject)}
+                    da["note"] = ("%s holds nothing about %s, so this comes "
+                                  "from the documents" % (tool, subject))
+                    return da
+                # the archive did not answer either: the refusal below is the
+                # honest end of the turn, and the note it would have added is
+                # not carried into an answer about a different question
+                self._docs_note = None
             out = {"status": "abstain", "reason": "nonexistent", "tool": tool}
             # a filtered-out query is an honest "not found", and the
             # near-misses say what WOULD match each condition alone
