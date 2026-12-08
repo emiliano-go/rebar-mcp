@@ -1240,6 +1240,8 @@ class ToolCtl:
         self.docs_cta = None    # pending ask-back topic ("Want to know about X?")
         self._in_fallback = False  # intent-decoder replay guard (no recursion)
         self._last_question = None  # last question-shaped turn (pronoun binding)
+        self._last_tool = None      # the tool that answered it, for corrections
+        self._route_correction = None  # correction applied to the current turn
         # last-resort web search: when routing and the decoder both find
         # nothing, the question may leave for the web instead of a
         # dead-end refusal. The switch is runtime (the composer chip and the
@@ -6033,6 +6035,126 @@ class ToolCtl:
                 "runs": out}
 
     # ---------- learn model ----------
+    # ---------- corrections of intent ----------
+    #
+    # A correction of DATA is an edit: a value on a row changes, and the gate
+    # asks before it does. A correction of INTENT is a different thing and used
+    # to be nothing at all: "no, that's the expenses tool" was read as an empty
+    # request, so the same question misrouted again and the owner had to phrase
+    # around their own assistant. The two stay apart. A correction of intent
+    # names the tool a question belonged to; it writes no row, changes no value,
+    # and is kept as its own record so it can be listed and forgotten.
+
+    # every form names a tool and nothing else: a sentence that carries a
+    # request as well IS that request, and must never be read as a lesson
+    CORRECTION_RES = (
+        re.compile(r"^(?:no[,;.]?\s*)?(?:that'?s|that is|it'?s|it is)\s+"
+                   r"(?:the|a|an)\s+([a-z][\w-]*)\s*(?:tool|log|list)?$"),
+        re.compile(r"^(?:no[,;.]?\s*)?(?:i\s+)?meant\s+(?:the\s+)?"
+                   r"([a-z][\w-]*)\s*(?:tool|log|list)?$"),
+        re.compile(r"^(?:no[,;.]?\s*)?(?:that|it)\s+should(?:\s+have)?\s+"
+                   r"been\s+(?:the\s+)?([a-z][\w-]*)\s*(?:tool|log|list)?$"),
+        re.compile(r"^use\s+(?:the\s+)?([a-z][\w-]*)\s+for\s+that$"),
+    )
+
+    def _corrections_path(self):
+        return os.path.join(self.data, "intent_corrections.json")
+
+    def _corrections_get(self):
+        if getattr(self, "_corrections_cache", None) is None:
+            if os.path.exists(self._corrections_path()):
+                try:
+                    self._corrections_cache = json.load(
+                        open(self._corrections_path()))
+                except ValueError:
+                    self._corrections_cache = []
+            else:
+                self._corrections_cache = []
+        return self._corrections_cache
+
+    def _corrections_save(self):
+        tmp = self._corrections_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self._corrections_cache, f, indent=1)
+        os.replace(tmp, self._corrections_path())
+
+    @staticmethod
+    def _same_ask(a, b):
+        """Whether two turns ask the same thing, ignoring punctuation."""
+        def norm(s):
+            s = re.sub(r"[^a-z0-9]+", " ", (s or "").lower())
+            return re.sub(r"\s+", " ", s).strip()
+        return bool(norm(a)) and norm(a) == norm(b)
+
+    def _tool_named(self, word):
+        """The tool a person just named, allowing the plural they use aloud."""
+        w = (word or "").strip().lower()
+        for cand in (w, w + "s", w[:-1] if w.endswith("s") else ""):
+            if cand and cand in self.tools:
+                return cand
+        return None
+
+    def _corrected_tool(self, text):
+        """The correction that already covers this exact question, if any."""
+        for e in reversed(self._corrections_get()):
+            if e.get("kind") != "intent":
+                continue
+            if not self._same_ask(e.get("phrase"), text):
+                continue
+            if e.get("tool") in self.tools:
+                return e
+        return None
+
+    def _intent_correction(self, text):
+        """Read a turn that corrects which tool should have answered.
+
+        A bare tool name is not enough ("that's the milk" is a statement), so
+        the sentence must name a tool this install actually has. What comes
+        back is the previous question answered again by the right tool, because
+        a correction the owner cannot see taking effect is indistinguishable
+        from one that was ignored.
+        """
+        low = (text or "").lower().strip(" .!")
+        m = None
+        for rx in self.CORRECTION_RES:
+            m = rx.match(low)
+            if m:
+                break
+        if not m:
+            return None
+        named = self._tool_named(m.group(1))
+        if named is None:
+            return None
+        ask = (getattr(self, "_last_question", None) or "").strip()
+        if not ask:
+            return {"status": "abstain", "reason": "no_tool",
+                    "note": ("a correction needs the question it corrects - "
+                             "ask something first, then say which tool it "
+                             "belonged to")}
+        was = getattr(self, "_last_tool", None)
+        rec = {"kind": "intent", "phrase": ask, "tool": named, "was": was,
+               "created": _now_iso(), "source": "owner"}
+        kept = [e for e in self._corrections_get()
+                if not (e.get("kind") == "intent"
+                        and self._same_ask(e.get("phrase"), ask))]
+        # a second correction of the same question replaces the first: the
+        # later instruction is the one that means what the owner now means
+        kept.append(rec)
+        self._corrections_cache = kept
+        self._corrections_save()
+        r = self._handle(ask)
+        r = dict(r) if isinstance(r, dict) else r
+        if isinstance(r, dict):
+            r["correction"] = {"phrase": ask, "tool": named, "was": was}
+            # the note repeats the question it changed, because a correction
+            # that silently attaches to the wrong turn is worse than none: the
+            # owner can see exactly which ask was rewritten
+            note = ('kept: "%s" is the %s tool\'s from now on'
+                    % (ask, named))
+            r["note"] = note if not r.get("note") else \
+                "%s; %s" % (r["note"], note)
+        return r
+
     def _learn_path(self):
         return os.path.join(self.data, "learn.json")
 
@@ -6229,8 +6351,22 @@ class ToolCtl:
         an answer that failed its own check would be a citation for something
         refused.
         """
-        return self._with_evidence(self._verify(
+        r = self._with_evidence(self._verify(
             self._handle_turn(text, files=files, on_event=on_event)))
+        # a question the owner has already corrected says so, wherever it was
+        # answered from. Some paths never reach the router (a possessive
+        # question is answered from the facts store first), and a correction
+        # that leaves no visible trace is indistinguishable from one that was
+        # ignored.
+        cor = self._corrected_tool(text)
+        if cor is not None and isinstance(r, dict) and not r.get("correction"):
+            r["corrected_tool"] = {"from": cor.get("was"),
+                                   "to": cor.get("tool")}
+            said = ("answering from the %s tool, as you corrected"
+                    % cor.get("tool"))
+            r["note"] = said if not r.get("note") else \
+                "%s; %s" % (r["note"], said)
+        return r
 
     def _project(self, tool, rec):
         """What an answer states about a record, and nothing else.
@@ -6480,6 +6616,13 @@ class ToolCtl:
                     return win
                 r = self._handle(text)
                 r = self._intent_fallback(text, r)
+                self._route_correction = None
+                if isinstance(r, dict) and isinstance(r.get("tool"), str):
+                    # which tool answered, so a correction next turn knows
+                    # what it is correcting rather than guessing. A misroute
+                    # that abstained still names its tool, and that is exactly
+                    # the answer a correction is arguing with.
+                    self._last_tool = r.get("tool")
                 # a received file whose words matched nothing else: the
                 # honest ack - it is filed to inbox and searchable, the
                 # save hint rides along
@@ -7414,7 +7557,8 @@ class ToolCtl:
         # truth, not a document lookup. It is asked of the user's store
         # whether or not an archive is loaded, because the store is the
         # evidence and the archive is not.
-        fp = self._facts_first(text)
+        fp = (None if ((self._route_correction or {}).get("tool")
+                       not in (None, "facts")) else self._facts_first(text))
         if fp is not None:
             return fp
         if self.docs is not None or os.path.exists(self._docs_manifest_path()):
@@ -7485,12 +7629,32 @@ class ToolCtl:
         if lr is not None:
             return lr
 
+        # 3.5c a correction of intent: "no, that's the expenses tool" names
+        #      the tool that should have answered. It sits before routing
+        #      because it asks for no data, and after the learn grammar because
+        #      "i meant X" there teaches a phrase rather than a tool.
+        ic = self._intent_correction(_raw)
+        if ic is not None:
+            return ic
+
+        # a question the owner already corrected goes where they pointed it,
+        # and that is settled before the shortcuts below: one of them answers
+        # possessives from the facts store, and a shortcut that answers first
+        # would overrule a person saying which tool they meant
+        self._route_correction = self._corrected_tool(_raw)
+
         # 3.5 unsupported phrasings (parts that do not exist own these)
         if _has_word(low, UNSUPPORTED):
             return {"status": "abstain", "reason": "unsupported"}
 
-        # 3. route to a tool
-        tool = self.route(text)
+        # 3. route to a tool. A correction the owner already made about this
+        #    exact question outranks the reading: they have said what they
+        #    meant, and making them rephrase their own assistant teaches the
+        #    owner nothing and the machine nothing either.
+        self._route_correction = (self._corrected_tool(text)
+                                  or self._route_correction)
+        tool = ((self._route_correction or {}).get("tool")
+                or self.route(text))
         if tool is None:
             r = {"status": "abstain", "reason": "no_tool"}
             if self._docs_note:
