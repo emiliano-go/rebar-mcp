@@ -3528,6 +3528,85 @@ class ToolCtl:
             sys.stderr.write("rebar totem event mirror failed: %s\n" % e)
             return None
 
+    def _documentary_memory(self, doc, sections, kept):
+        """One memory per document section, carrying the anchor it came from.
+
+        Finding 2D asks documentary memory to keep the structure a document
+        declared. A section is the unit a person quotes and the unit an answer
+        points at, so each section becomes one memory naming its file, its
+        section path and the byte range it was read from. A file that declared
+        no heading stays one memory with an empty section, because an invented
+        heading is a citation nobody wrote.
+
+        Dedupe is per file and per content hash: re-ingesting an unchanged
+        folder costs one search per file, not one write per section. A file
+        that changed is written again as new memories, which is the honest
+        result of a document changing underneath the store.
+        """
+        import datetime
+        c = self._totem()
+        if c is None:
+            return {"written": 0, "files_skipped": 0, "reason": "totem off"}
+        path_of = {}
+        for p in kept:
+            path_of[os.path.basename(p)] = p
+        per_file = {}
+        for s in sections or []:
+            per_file.setdefault(s["file"], []).append(s)
+        written = skipped = 0
+        for name in sorted(per_file):
+            secs = per_file[name]
+            key = hashlib.sha256(
+                b"".join(doc[s["start"]:s["end"]] for s in secs)).hexdigest()[:12]
+            tag = "doc:%s:%s" % (name, key)
+            try:
+                if c.memory_search(name, tags=[tag], limit=1,
+                                   require_all_tags=True):
+                    skipped += 1
+                    continue
+            except Exception as e:
+                sys.stderr.write("rebar documentary dedupe failed: %s\n" % e)
+            try:
+                stamp = datetime.datetime.fromtimestamp(
+                    os.path.getmtime(path_of[name])).astimezone().isoformat(
+                        timespec="seconds")
+            except (KeyError, OSError):
+                stamp = _now_aware()
+            for s in secs:
+                text = doc[s["start"]:s["end"]].decode("latin-1", "replace")
+                text = re.sub(r"^###\s+.*?\(\w+\)\s*\n", "", text)
+                # the document's own heading repeats the section this memory
+                # already names in its title, and a one-line statement cannot
+                # hold the source's paragraph breaks
+                text = re.sub(r"\A\s*#{1,6}[^\n]*", "", text)
+                text = " ".join(text.split())
+                if not text:
+                    continue
+                where = s["section"] or ""
+                title = "rebar document: %s%s" % (
+                    name, (", " + where) if where else "")
+                statement = "%s%s: %s" % (
+                    name, (" section " + where) if where else "", text[:400])
+                try:
+                    c.memory_create(
+                        "observation", title, statement,
+                        ["rebar", "memory:documentary", "doc:" + name, tag],
+                        metadata={"rebar": True, "rebar_user": self.user,
+                                  "kind": "documentary", "file": name,
+                                  "section": where,
+                                  "anchor": [s["start"], s["end"]],
+                                  "chars": len(text),
+                                  "observation":
+                                  "a section of a document the owner ingested, "
+                                  "kept with the file and the byte range it was "
+                                  "read from"},
+                        asserted_by="runtime", valid_from=stamp)
+                except Exception as e:
+                    sys.stderr.write("rebar documentary mirror failed: %s\n" % e)
+                    continue
+                written += 1
+        return {"written": written, "files_skipped": skipped}
+
     def _totem_mirror_create(self, tool, rec):
         c = self._totem()
         if c is None:
@@ -4521,9 +4600,16 @@ class ToolCtl:
         # archive survives restarts (files are re-read, so edits are picked up)
         json.dump({"paths": [src], "everything": bool(everything)},
                   open(self._docs_manifest_path(), "w"))
+        try:
+            remembered = self._documentary_memory(doc, ctx.get("sections"),
+                                                 kept)
+        except Exception as e:
+            sys.stderr.write("rebar documentary mirror failed: %s\n" % e)
+            remembered = {"written": 0, "reason": "failed"}
         r = {"status": "done", "tool": "docs", "action": "ingest",
              "files": len(kept), "bytes": len(doc), "source": src,
-             "documents_only": docsonly, "skipped": skipped}
+             "documents_only": docsonly, "skipped": skipped,
+             "memory": remembered}
         if note:
             r["note"] = note
         return r
