@@ -1221,6 +1221,20 @@ class ToolCtl:
     before when where what who how why everything anything something
     nothing everyone someone anyone all none free more less best""".split())
 
+    # A determiner in front of a word makes that word count the noun rather
+    # than describe it: "a punnet berries", "the box apples".
+    DETERMINERS = {"a", "an", "the", "my", "our", "your", "their", "his",
+                   "her", "some", "any", "each", "every", "this", "that",
+                   "these", "those"}
+
+    # What stops a label, as opposed to what stops a novel noun. Grammar
+    # only: an adjective is part of the label, so "free range eggs" keeps
+    # "free", which the novel-noun filler set drops.
+    LABEL_STOP = set("""a an the and or of to for with by from in at on into
+    over under about my our your their his her its me i we us you it this
+    that these those some any no not yes please thanks ok okay also just
+    very really oh hey""".split())
+
     NOVEL_ANCHORS = {"to", "for", "on", "in", "at", "from", "onto", "off",
                      "dose", "list",
                      "and", "is", "are", "was", "were", "as", "please"}
@@ -1285,24 +1299,48 @@ class ToolCtl:
         "olive oil" is not "oil" and "peanut butter" is not "butter" - the
         modifier is part of what was asked for. Grammar, verbs, numbers and
         quantities in front of the noun ("add 3 apples", "a dozen eggs") are
-        not.
+        not, and neither is a measure word: a word a number or a determiner
+        introduces is counting the noun, not describing it, so "two cloves
+        garlic" and "a punnet of berries" name garlic and berries. There is no
+        cap on the modifiers - "organic free range eggs" keeps all three.
         """
         low = text.lower()
         m = _noun_rx(noun).search(low)
         if not m:
             return noun
+        words = [w.strip(",.!?;:'\"()") for w in low[:m.start()].split()]
         mods = []
-        for raw in reversed(low[:m.start()].split()):
-            w = raw.strip(",.!?;:'\"()")
+        for i in range(len(words) - 1, -1, -1):
+            w = words[i]
             if not w or w.isdigit() or w in self.NUMBER_WORDS \
-                    or w in self.NOVEL_FILLER or w in self.QUANT_WORDS \
+                    or w in self.LABEL_STOP or w in self.QUANT_WORDS \
                     or w in CREATE_VERBS or w in EDIT_VERBS \
                     or w in DELETE_VERBS or w in QUERY_VERBS or w in WEEK:
                 break
-            mods.append(w)
-            if len(mods) >= 2:
+            prev = words[i - 1] if i else ""
+            if prev.isdigit() or prev in self.NUMBER_WORDS \
+                    or prev in self.DETERMINERS:
+                # "two cloves", "a punnet": the word counts the noun
                 break
+            mods.append(w)
         return " ".join(list(reversed(mods)) + [m.group(0)])
+
+    def _on_list(self, tool, name_f, word):
+        """True when a record of this tool already carries exactly that name.
+
+        The only reason a label earns a question: the bare noun is already
+        there, so the longer name could be that same thing or a second one,
+        and only the person knows which.
+        """
+        try:
+            recs = self._load(tool)
+        except Exception:
+            return False
+        want = (word or "").strip().lower()
+        if not want:
+            return False
+        return any((str(r.get(name_f) or "").strip().lower() == want)
+                   for r in recs)
 
     @staticmethod
     def _edit_le(a, b, k):
@@ -4937,22 +4975,28 @@ class ToolCtl:
                 if known:
                     fields[name_f] = known
                 elif len(nouns["specific"]) == 1:
-                    # A matched noun with a modifier in front is a new LABEL,
-                    # not the noun itself: writing "oil" for "olive oil"
-                    # loses what was asked for. The label takes the same
-                    # confirm a brand-new noun gets, and confirming it
-                    # teaches the label, so the next add is immediate.
+                    # A matched noun with a modifier in front is a LABEL, not
+                    # the noun: writing "oil" for "olive oil" loses what was
+                    # asked for. It is written as asked - a modifier is never
+                    # by itself a reason to interrupt - and the one question
+                    # worth asking is a real ambiguity: the bare noun is
+                    # already on the list, so this could be it under a longer
+                    # name, or a second thing.
                     label = self._label_phrase(text, nouns["specific"][0])
                     if len(label.split()) > 1 \
                             and not HOSTILE_RE.search(text):
                         fields[name_f] = label
-                        self.pending = {"action": "create", "tool": tool,
-                                        "changes": dict(fields),
-                                        "novel": label}
-                        return {"status": "pending_confirm", "tool": tool,
-                                "action": "create",
-                                "note": "'%s' is not on your list yet - "
-                                        "confirm to add it" % label}
+                        bare = nouns["specific"][0]
+                        if self._on_list(tool, name_f, bare):
+                            self.pending = {"action": "create", "tool": tool,
+                                            "changes": dict(fields),
+                                            "novel": label}
+                            return {"status": "pending_confirm", "tool": tool,
+                                    "action": "create",
+                                    "note": "you already have '%s' - is '%s' "
+                                            "the same thing, or a second one? "
+                                            "say confirm to add it as its own "
+                                            "entry" % (bare, label)}
             if name_f and not fields.get(name_f) \
                     and not nouns.get("specific") \
                     and not gen_ok and not who_ok:

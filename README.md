@@ -72,21 +72,45 @@ cases that need a path without that side effect.
 
 ## Who may call what
 
-Nothing is unrestricted. With no allowlist configured the organ offers only the
-functions whose name says they read - `read`, `list`, `search`, `get`, `stat`,
-`show`, `find` and the like - because a catalogue nobody vetted must not hand a
-chat turn a writer or a shell. `mcp_allow` in the organ's `settings.json`, or
-`REBAR_MCP_ALLOW`, replaces that default with an explicit list of name globs:
+Nothing is unrestricted. The shipped default lives in code, as
+`mcp_client.DEFAULT_ALLOW`: read-shaped name globs (`*_read*`, `*_list*`,
+`*_search*`, `*_get*`, `*_find*`, `*_stat*`, `*_info*`, `*_status*` and their
+kin), because reading is what a chat turn usually needs and the only shape that
+cannot change anything. It is in code rather than in a data file so that a
+fresh clone has the same policy and git review sees any change to it.
+
+`mcp_allow` in the organ's `settings.json`, or `REBAR_MCP_ALLOW`, replaces the
+default with an explicit list of name globs:
 
     {"mcp_allow": ["filesystem_*", "get_current_time"]}
 
-An empty list permits nothing; `["*"]` permits everything; an absent key falls
-back to reads-only. The organ also keeps its own record tools ahead of a
-foreign catalogue, so a shopping request is never answered by a file reader
-that merely shares a word with it.
+An empty list permits nothing; `["*"]` permits everything. When the policy
+removes every offered tool, the journal says so instead of leaving the
+catalogue looking broken:
+
+    mcp: 32 harness tools offered, 3 permitted by policy
+
+The organ also keeps its own record tools ahead of a foreign catalogue, so a
+shopping request is never answered by a file reader that merely shares a word
+with it.
 
 The switch that lets the organ see a harness catalogue at all is
 `REBAR_MCP_TOOLS=1` in the organ's unit.
+
+## What a create records
+
+The name a record gets is the phrase that was asked for, not the bare noun it
+ends with: `add olive oil` records **olive oil**, because writing `oil` would
+lose what the person wanted. Words in front of the noun are part of that label
+unless they are grammar or counting - verbs, determiners, numbers, quantities,
+and measure words a number introduces (`two cloves garlic` is garlic, `a punnet
+of berries` is berries). There is no cap: `organic free range eggs` keeps all
+three.
+
+Nothing is asked about a new label. The one question is a real ambiguity: the
+bare noun is already on the list, so the longer name could be that same thing
+or a second one, and only the person knows which. Confirming adds it as its own
+entry and teaches the label, so it never asks twice.
 
 ## Tests
 
