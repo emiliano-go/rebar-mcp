@@ -94,7 +94,9 @@
       "location": "in {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Meetings and appointments, with a person, a date, a time and a place."
   },
   {
    "name": "expenses",
@@ -183,7 +185,9 @@
       "date": "on {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Money spent, by item and amount, with the date it was spent."
   },
   {
    "name": "shopping",
@@ -275,7 +279,9 @@
      "add {item} to my shopping list",
      {}
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Items to buy, one line per item."
   },
   {
    "name": "contacts",
@@ -333,7 +339,9 @@
       "city": "in {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "People, with birthdays and the city they live in."
   },
   {
    "name": "issues",
@@ -406,7 +414,9 @@
       "due": "due {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Bugs and tasks, with an assignee and a due date."
   },
   {
    "name": "invoices",
@@ -472,7 +482,9 @@
       "due": "due {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Invoices owed, with the amount and the date they fall due."
   },
   {
    "name": "crm",
@@ -547,7 +559,9 @@
       "value": "worth {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Deals in progress, with the contact and the value on the table."
   },
   {
    "name": "inventory",
@@ -618,7 +632,9 @@
       "location": "in {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Things owned, by quantity, with where they are kept."
   },
   {
    "name": "books",
@@ -702,7 +718,9 @@
       "due": "due {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Books read or to read, with an optional due date."
   },
   {
    "name": "meds",
@@ -779,7 +797,9 @@
       "time": "at {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Medicine taken, with the time it was taken."
   },
   {
    "name": "subscriptions",
@@ -845,7 +865,9 @@
       "renewal": "renewing {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Recurring charges, with the amount and when they renew."
   },
   {
    "name": "travel",
@@ -926,7 +948,9 @@
       "date": "on {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Trips, named by city or by title, with the dates."
   },
   {
    "name": "jobs",
@@ -995,7 +1019,9 @@
       "applied": "applied {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Job applications, with the date each one went in."
   },
   {
    "name": "messages",
@@ -1067,7 +1093,9 @@
       "recipient": "to {v}"
      }
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Messages to send or already sent, with the recipient."
   },
   {
    "name": "facts",
@@ -1186,7 +1214,9 @@
      "remember that my {title} is {value}",
      {}
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Personal facts, one value per topic, corrected rather than overwritten."
   },
   {
    "name": "procedures",
@@ -1260,7 +1290,9 @@
      "add a procedure: {title} is {value}",
      {}
     ]
-   ]
+   ],
+   "version": "1.0",
+   "description": "Procedures and checklists, with the steps that carry them out."
   }
  ],
  "surfaces": {

@@ -16,6 +16,7 @@ does, read and write its own archive.
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -75,6 +76,28 @@ man = rebar_access.manifest(specs)
 gate("the manifest covers every shipped tool and marks it declared",
      len(man) == len(specs) and all(m["declared"] for m in man),
      "%d of %d" % (len(man), len(specs)))
+
+# Finding 1A: the manifest is the contract a controller generates from, so the
+# parts a generator needs are declared rather than inferred per tool.
+thin = [m["tool"] for m in man
+        if not m["version"] or not m["description"] or not m["keywords"]
+        or not m["fields"]]
+gate("every manifest row carries version, description, keywords and fields",
+     not thin, ",".join(thin))
+
+shapeless = [m["tool"] for m in man
+             if m["version"] and not re.match(r"^\d+\.\d+$", m["version"])]
+gate("every declared version looks like one", not shapeless,
+     ",".join(shapeless))
+
+# A spec that declares nothing still yields a row, with the gap visible rather
+# than filled in with something plausible.
+sparse = rebar_access.manifest({"sparse": {"name": "sparse"}})
+gate("a sparse spec reports its gaps instead of inventing them",
+     bool(sparse) and sparse[0]["version"] == ""
+     and sparse[0]["description"] == ""
+     and sparse[0]["privileges"] == ["read", "local_write"],
+     sparse[:1])
 
 # ---------- behaviour: specs that promise different things ----------
 template = copy.deepcopy(specs["meetings"])

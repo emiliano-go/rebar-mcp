@@ -250,12 +250,22 @@ def manifest(specs):
     'declared' tells an entry apart from one that only inherited the
     built-in default, which is the difference between a promise the tool
     author made and one this module assumed.
+
+    Version, description, keywords and the field contract travel with the
+    privileges so a controller can validate, advertise and generate from one
+    answer instead of keeping a hand-written adapter per tool. A spec that
+    omits version or description reports an empty string: a visible gap is
+    worth more than a plausible invention.
     """
     out = []
     for name in sorted(specs or {}):
         spec = specs[name]
         cap = spec.get("capability") or {}
         out.append({"tool": name,
+                    "version": spec.get("version") or "",
+                    "description": spec.get("description") or "",
+                    "keywords": list(spec.get("keywords") or []),
+                    "fields": dict(spec.get("fields") or {}),
                     "privileges": list(declared_privileges(spec)),
                     "declared": isinstance(cap.get("privileges"), list),
                     "actions": list(spec.get("actions") or []),
