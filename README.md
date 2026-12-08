@@ -75,18 +75,23 @@ cases that need a path without that side effect.
 Nothing is unrestricted. The shipped default lives in code, as
 `mcp_client.DEFAULT_ALLOW`: read-shaped name globs (`*_read*`, `*_list*`,
 `*_search*`, `*_get*`, `*_find*`, `*_stat*`, `*_info*`, `*_status*` and their
-kin), because reading is what a chat turn usually needs and the only shape that
-cannot change anything. It is in code rather than in a data file so that a
-fresh clone has the same policy and git review sees any change to it.
+kin). On top of that list the organ admits any function whose **name and
+description both carry no verb of change** (`MUTATING_WORDS`), so a harmless
+function is reachable without being named - `wait`, `weather`, `ask` - while a
+quiet-looking name cannot smuggle a writer past it. The description counts
+because a name is a label, not a capability. It is in code rather than in a data
+file so that a fresh clone has the same policy and git review sees any change to
+it.
 
 `mcp_allow` in the organ's `settings.json`, or `REBAR_MCP_ALLOW`, replaces the
 default with an explicit list of name globs:
 
     {"mcp_allow": ["filesystem_*", "get_current_time"]}
 
-An empty list permits nothing; `["*"]` permits everything. When the policy
-removes every offered tool, the journal says so instead of leaving the
-catalogue looking broken:
+An explicit list is obeyed literally - what you write is what is allowed, and
+the capability widening does not apply. An empty list permits nothing; `["*"]`
+permits everything. When the policy removes every offered tool, the journal says
+so instead of leaving the catalogue looking broken:
 
     mcp: 32 harness tools offered, 3 permitted by policy
 
@@ -107,10 +112,23 @@ and measure words a number introduces (`two cloves garlic` is garlic, `a punnet
 of berries` is berries). There is no cap: `organic free range eggs` keeps all
 three.
 
-Nothing is asked about a new label. The one question is a real ambiguity: the
-bare noun is already on the list, so the longer name could be that same thing
-or a second one, and only the person knows which. Confirming adds it as its own
-entry and teaches the label, so it never asks twice.
+Nothing is asked about a new label. Two questions remain, and both are real
+ambiguities:
+
+- **a different product under a longer name** - the bare noun is already on the
+  list and a modifier names a constituent (`olive oil` beside `oil`, `oat milk`
+  beside `milk`), so this could be that same thing or a second line;
+- **a slip rather than a product** - the label sits within two edits of one
+  already on the list (`oliv oil` beside `olive oil`), which is a typo.
+
+A modifier that only says how much or what state describes the thing already
+there and is written without a question: `large eggs` beside `eggs` is eggs in a
+size, `whole milk` beside `milk` is milk. Those vocabularies are `QUALIFIERS`
+and `CONSTITUENTS` beside the label rule in `tool_ctl.py`, in code so they can
+be read and grown.
+
+Confirming either question adds the label as its own entry and teaches it, so it
+never asks twice.
 
 ## Tests
 

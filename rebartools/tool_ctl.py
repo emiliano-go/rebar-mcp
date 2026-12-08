@@ -1292,6 +1292,27 @@ class ToolCtl:
     nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred
     thousand couple few several""".split())
 
+    #: Words that describe HOW MUCH or WHAT STATE of the same product, rather
+    #: than a different product: "large eggs" is eggs, "whole milk" is milk.
+    #: They never earn a question - the size of a thing you already have is
+    #: not a new thing.
+    QUALIFIERS = set("""large small medium big little jumbo mini max xl xxl
+    half whole full skim skimmed semi-skimmed nonfat low-fat light heavy thick
+    thin sliced grated chopped diced minced ground raw cooked frozen chilled
+    fresh ripe unripe organic free-range free range brown white black red green
+    yellow plain vanilla salted unsalted sweet savoury spicy mild hot cold warm
+    local seasonal premium value economy double single extra super ultra
+    organic unwashed washed peeled pitted seeded boneless skinless""".split())
+
+    #: Words that name WHAT a product is made of or an actual different
+    #: product: olive oil is not oil, oat milk is not milk. When the bare noun
+    #: is already on the list one of these means a second line, so it asks.
+    CONSTITUENTS = set("""olive oat oats soy almond peanut coconut cashew
+    hazelnut walnut pecan sesame sunflower canola rapeseed corn maize wheat
+    barley rye spelt rice wholemeal sourdough buckwheat flax chia hemp
+    chicken beef pork lamb turkey duck fish tuna salmon prawn goat sheep
+    buffalo sparkling still diet decaf espresso instant""".split())
+
     def _label_phrase(self, text, noun):
         """The label a create names: a matched noun plus the words directly
         in front of it, when those words modify it rather than form grammar.
@@ -1341,6 +1362,30 @@ class ToolCtl:
             return False
         return any((str(r.get(name_f) or "").strip().lower() == want)
                    for r in recs)
+
+    def _near_label(self, tool, name_f, label):
+        """The record this label is one slip away from, or None.
+
+        A modifier can be wrong rather than new: "olive oill" is not a second
+        product, it is "olive oil" mistyped. Anything within two edits of a
+        label already on the list is asked about instead of written, because
+        asking once costs a line and a duplicate costs a list that quietly
+        disagrees with itself.
+        """
+        want = (label or "").strip().lower()
+        if not want:
+            return None
+        try:
+            recs = self._load(tool)
+        except Exception:
+            return None
+        for r in recs:
+            got = str(r.get(name_f) or "").strip().lower()
+            if not got or got == want:
+                continue
+            if self._edit_le(want, got, 2 if len(got) > 6 else 1):
+                return got
+        return None
 
     @staticmethod
     def _edit_le(a, b, k):
@@ -4153,6 +4198,28 @@ class ToolCtl:
             fields[f] = sp[3]
         return fields
 
+    def _named_tools(self, text):
+        """The record tools the words themselves name.
+
+        A repair may fix a typo; it may not answer a request that named one
+        tool with a different one, because that is not a repair, it is a
+        different request. Only tool names and strong keywords count: the
+        weak keywords ("log", "list") are shared ground, and refusing on
+        those would block the repairs that work today.
+        """
+        low = (text or "").lower()
+        out = set()
+        for name, t in self.tools.items():
+            for w in [name] + list(t.get("strong_keywords") or []):
+                w = str(w).lower().strip()
+                if not w:
+                    continue
+                # prefix, so a plural counts: "expense" names "expenses"
+                if re.search(r"(?<![a-z0-9])%s" % re.escape(w), low):
+                    out.add(name)
+                    break
+        return out
+
     def _intent_fallback(self, text, r):
         # decision events ride on the response as "fallback_trace"; the
         # API keeps the last one so "why" can show the full path: what
@@ -4225,6 +4292,20 @@ class ToolCtl:
         finally:
             self._in_fallback = False
         if r2.get("status") != "abstain":
+            named = self._named_tools(text)
+            if named and r2.get("tool") and r2.get("tool") not in named:
+                # a repair may fix a typo, but it may not answer a request
+                # that named one tool with another one
+                capture.record(text, r.get("reason"), "cross_tool", prop,
+                               replay={"status": r2.get("status"),
+                                       "tool": r2.get("tool")})
+                trace.append({"step": "replay",
+                              "verdict": "abstained - the words name %s, and "
+                                         "this repair would use the %s tool"
+                                         % (", ".join(sorted(named)),
+                                            r2.get("tool"))})
+                r["fallback_trace"] = trace
+                return r
             capture.record(text, r.get("reason"), "accepted", prop,
                            replay={"status": r2.get("status"),
                                    "tool": r2.get("tool"),
@@ -4987,16 +5068,31 @@ class ToolCtl:
                             and not HOSTILE_RE.search(text):
                         fields[name_f] = label
                         bare = nouns["specific"][0]
-                        if self._on_list(tool, name_f, bare):
+                        mods = label.split()[:-1]
+                        # A modifier that only says how much or what state is
+                        # describing the product already on the list, not
+                        # naming a new one: "large eggs" is eggs, "whole milk"
+                        # is milk. Written, never asked about.
+                        describes = bool(mods) and all(
+                            w in self.QUALIFIERS for w in mods)
+                        near = self._near_label(tool, name_f, label)
+                        if near or (not describes
+                                    and self._on_list(tool, name_f, bare)):
+                            if near:
+                                note = ("you already have '%s' - is '%s' that "
+                                        "same thing, or a second one? say "
+                                        "confirm to add it as its own entry"
+                                        % (near, label))
+                            else:
+                                note = ("you already have '%s' - is '%s' the "
+                                        "same thing, or a second one? say "
+                                        "confirm to add it as its own entry"
+                                        % (bare, label))
                             self.pending = {"action": "create", "tool": tool,
                                             "changes": dict(fields),
                                             "novel": label}
                             return {"status": "pending_confirm", "tool": tool,
-                                    "action": "create",
-                                    "note": "you already have '%s' - is '%s' "
-                                            "the same thing, or a second one? "
-                                            "say confirm to add it as its own "
-                                            "entry" % (bare, label)}
+                                    "action": "create", "note": note}
             if name_f and not fields.get(name_f) \
                     and not nouns.get("specific") \
                     and not gen_ok and not who_ok:
