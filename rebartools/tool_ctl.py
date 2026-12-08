@@ -1873,6 +1873,9 @@ class ToolCtl:
     # person's five uses are not a group's habit.
     ORG_MIN_USERS = 3
     ORG_MIN_USES = 5
+    # forgetting is mandatory: a word nobody has needed for half a year stops
+    # excusing a drop, because the language moved on without it
+    ORG_EXPIRE_DAYS = 180
 
     def _state_path(self):
         return (os.environ.get("REBAR_STATE")
@@ -1960,7 +1963,39 @@ class ToolCtl:
             return set()
         values = self._value_words()
         return set(w for w in ents
-                   if w not in values and not any(ch.isdigit() for ch in w))
+                   if w not in values
+                   and not any(ch.isdigit() for ch in w)
+                   and not self._org_is_stale(ents[w]))
+
+    def _org_is_stale(self, entry):
+        """Whether an org word has gone unused long enough to forget.
+
+        An entry without a readable date is kept: promote_word always stamps
+        one, so a hand-written entry is deliberate and outlives the clock. A
+        missing date is never evidence of age.
+        """
+        if not isinstance(entry, dict):
+            return False
+        last = str(entry.get("last") or "").strip()
+        if not last:
+            return False
+        try:
+            when = time.mktime(time.strptime(last, "%Y-%m-%d"))
+        except Exception:
+            return False
+        return (time.time() - when) > self.ORG_EXPIRE_DAYS * 86400
+
+    def _org_prune(self):
+        """Remove expired words. Operator command, never the request path."""
+        ents = self._org_entries()
+        if not ents:
+            return 0
+        kept = dict((w, v) for w, v in ents.items()
+                    if not self._org_is_stale(v))
+        gone = len(ents) - len(kept)
+        if gone:
+            self._org_save(kept)
+        return gone
 
     def _phrasing_keep(self):
         """Both learned halves of "this word was phrasing": person, then org."""
@@ -2034,6 +2069,7 @@ class ToolCtl:
         if self._org_name() is None:
             return {"org": None, "reason": "no org configured",
                     "candidates": [], "written": None}
+        expired = self._org_prune()
         if rows is None:
             rows = capture.read(journal or None)
         people, uses = {}, {}
@@ -2073,7 +2109,7 @@ class ToolCtl:
                 "rows": len(rows), "considered": len(uses),
                 "min_users": mu, "min_uses": mn,
                 "candidates": cands, "written": p,
-                "promoted": len(promoted)}
+                "promoted": len(promoted), "expired": expired}
 
     def promote_word(self, word):
         """Move one proposal into the layer, with the lineage behind it."""
@@ -2140,6 +2176,45 @@ class ToolCtl:
         ents = self._org_entries()
         return {"org": self._org_name(), "root": self._org_dir(),
                 "count": len(ents), "words": dict(sorted(ents.items()))}
+
+    def metrics(self):
+        """What the organ has learned about this workspace, as counts only.
+
+        Every number here is a count of something already on disk, so the
+        report cannot claim more than the files support. Request text lives in
+        the journal and is never copied into this structure: the point is to
+        see the shape of the learning, not to re-read what was asked.
+        """
+        records = {}
+        for name in sorted(self.tools):
+            try:
+                records[name] = len(self._load(name))
+            except Exception:
+                records[name] = 0
+        try:
+            users = len(os.listdir(os.path.join(self.root, "users")))
+        except Exception:
+            users = 1
+        ents = self._org_entries()
+        rows = capture.read()
+        by = {}
+        for r in rows:
+            if isinstance(r, dict):
+                k = str(r.get("verdict") or "unknown")
+                by[k] = by.get(k, 0) + 1
+        return {"user": self.user,
+                "org": self._org_name(),
+                "users": users,
+                "records": dict((k, v) for k, v in records.items() if v),
+                "records_total": sum(records.values()),
+                "labels": len(self._labels_get()),
+                "phrasing": len(self._phrasing_get()),
+                "learned": len(self._learn_get()),
+                "org_words": len(ents),
+                "org_expired": len([w for w in ents
+                                    if self._org_is_stale(ents[w])]),
+                "journal_rows": len(rows),
+                "journal": dict(sorted(by.items()))}
 
     # ---------- the moment check: did a candidate win where you reacted -------
     # Songe's gate asks its own model to judge, because a proxy has no outcome
