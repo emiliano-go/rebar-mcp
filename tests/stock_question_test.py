@@ -2,12 +2,13 @@
 
 Three questions sound alike and are different: a shopping list holds what to
 buy, a ledger holds what was spent, and stock holds what is in the cupboard.
-Nothing here holds stock, so the answer to an on-hand question must name that
-gap rather than serve the nearest number from a list or a ledger. A correction
-cannot talk the system out of it either: a correction changes which tool answers
-a question, it does not give a tool a capability it does not have, and the live
-service once answered a corrected "how much milk do i have" with the total of
-every expense, which is a different question answered confidently.
+Nothing here measures stock, so an on-hand question is answered only from what
+the owner stated, cited to the day they said it, and is refused by name
+otherwise rather than served the nearest number from a list or a ledger. A
+correction cannot talk the system out of it either: a correction changes which
+tool answers a question, it does not give a tool a capability it does not have,
+and the live service once answered a corrected "how much milk do i have" with
+the total of every expense, which is a different question answered confidently.
 """
 import json
 import os
@@ -82,6 +83,34 @@ for root, _dirs, files in os.walk(DATA):
     except (OSError, ValueError):
         records = []
 gate("nothing was learned from it", not records, records)
+
+# the advice offers a bridge, and a bridge that cannot be walked is the same
+# defect one layer down: a refusal must promise only what works
+said = ctl.handle("remember that i have two litres of milk")
+gate("an amount the owner states is kept", said.get("status") == "done"
+     and said.get("tool") == "facts", (said.get("status"), said.get("tool")))
+back = ctl.handle("how much milk do i have")
+gate("and it answers the on-hand question they asked",
+     back.get("status") == "done" and back.get("tool") == "facts",
+     (back.get("status"), back.get("tool")))
+gate("with the day they said it, and calls itself their record",
+     "not a measurement" in (back.get("note") or "")
+     and "two litres" in (back.get("note") or ""), back.get("note"))
+again = ctl.handle("i have two litres of milk")
+gate("saying it twice is not a change to confirm",
+     again.get("status") == "done" and again.get("action") != "edit",
+     (again.get("status"), again.get("action")))
+other = ctl.handle("how much soap do i have")
+gate("a thing never mentioned still refuses as stock",
+     other.get("reason") == "no_stock", other.get("reason"))
+spent = ctl.handle("how much did i spend on milk")
+gate("spending is still a ledger question, not stock",
+     spent.get("tool") == "expenses" and spent.get("sum") == 6.5,
+     (spent.get("tool"), spent.get("sum")))
+junk = ctl.handle("i have no idea")
+gate("a sentence that states no amount is not a stock statement",
+     junk.get("status") != "done" and junk.get("reason") != "no_stock",
+     (junk.get("status"), junk.get("reason")))
 
 print("STOCK-QUESTION-%s" % ("OK" if fails == 0 else "FAILED"))
 sys.exit(1 if fails else 0)

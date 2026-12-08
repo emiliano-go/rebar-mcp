@@ -268,11 +268,12 @@ NOT_ON_HAND_WORDS = re.compile(
     r"|order|add|put|need|needed|should|want|delete|remove|change)\b", re.I)
 
 NO_STOCK_ADVICE = (
-    "nothing here records what you have on hand. A shopping list records what "
+    "nothing here measures what you have on hand. A shopping list records what "
     "you need to buy and expenses record what you spent, and neither is the "
-    "same question as what is in the cupboard. Say it as a fact ('remember "
-    "that I have two litres of milk') and I will keep it, or point me at a "
-    "stock system and I will ask that instead.")
+    "same question as what is in the cupboard. Tell me ('remember that I have "
+    "two litres of milk') and I will keep it as a dated note and read it back "
+    "with that date, rather than pretend to know how much is left now; a stock "
+    "system would answer for real if you point me at one.")
 
 
 def asks_on_hand(text):
@@ -297,6 +298,59 @@ def declares_stock(spec):
     with a spending total.
     """
     return bool((spec or {}).get("stock"))
+
+
+# A stated amount is the one honest source of stock: the owner says what is in
+# the cupboard and it is kept as a fact, with the day they said it. Nothing
+# infers a level from a purchase or ages a carton, so an answer built from this
+# is a reading of their note and never a measurement. A statement starts the
+# sentence, because "do i have any milk" is a question and must not be filed as
+# a fact about the fridge.
+STOCK_STATEMENT = re.compile(
+    r"\A(?:remember (?:that )?)?(?:i have|i've got|i have got|we have|"
+    r"there (?:is|are))\s+(?P<rest>.+)$", re.I)
+
+STOCK_UNITS = frozenset(
+    "litre litres liter liters bottle bottles carton cartons kilo kilos kg "
+    "gram grams g pack packs can cans tin tins bag bags box boxes jar jars "
+    "bunch bunches pint pints cup cups pound pounds lb lbs ounce ounces oz "
+    "slice slices loaf loaves tub tubs".split())
+
+# what a value looks like when it states an amount rather than describing one
+QUANTITY_RX = re.compile(
+    r"\A(?:\d|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"a|an|half|some|several|few)\b", re.I)
+
+
+def stock_statement(text):
+    """The thing and the amount a sentence says the owner has, if it says so.
+
+    "remember that i have two litres of milk" gives ("milk", "two litres") and
+    "there are six eggs" gives ("eggs", "six"). A sentence that states no amount
+    gives None, because a level nobody stated is a level nobody knows.
+    """
+    low = (text or "").strip().rstrip(".!")
+    m = STOCK_STATEMENT.match(low)
+    if not m:
+        return None
+    rest = m.group("rest").strip()
+    if not rest:
+        return None
+    if " of " in " %s " % rest:
+        qty, thing = rest.split(" of ", 1)
+    else:
+        parts = rest.split()
+        while len(parts) > 1 and parts[-1].lower() in STOCK_UNITS:
+            parts.pop()
+        if len(parts) < 2:
+            return None
+        qty, thing = " ".join(parts[:-1]), parts[-1]
+    qty, thing = qty.strip(), thing.strip()
+    if not qty or not thing or not QUANTITY_RX.match(qty):
+        return None
+    if len(thing.split()) > 3:
+        return None
+    return thing.lower(), qty
 
 # every word that shapes a question rather than naming its subject, so a slip
 # in one of them is still that word and not a new subject
@@ -6297,6 +6351,70 @@ class ToolCtl:
                     return False
         return not any(declares_stock(s) for s in self.tools.values())
 
+    def _remember_stock(self, thing, qty):
+        """Keep an amount the owner says they have, as a fact with its date.
+
+        This is the bridge the stock refusal offers: there is no fridge system
+        to ask, so the answer comes from what they tell us, cited to the day
+        they said it. A fact is the right shape because it is asserted, not
+        computed, and it lands in the same store, the same inspection surface
+        and the same memory mirror as any other taught thing.
+        """
+        if "facts" not in self.tools:
+            return None
+        old = next((r for r in self._read("facts")
+                    if str(r.get("title", "")).lower() == thing), None)
+        if old is not None:
+            was = str(old.get("value", "")).strip()
+            if was.lower() == qty.strip().lower():
+                # saying it twice is agreeing with the record, not changing it,
+                # so it is answered rather than turned into a confirmation
+                day = str(old.get("valid_from") or "")[:10]
+                return {"status": "done", "tool": "facts", "action": "query",
+                        "records": [old], "count": 1,
+                        "note": "already on record%s: %s = %s"
+                                % ((" from " + day) if day else "", thing, was)}
+            self.pending = {"action": "edit", "tool": "facts", "record": old,
+                            "changes": {"value": qty}}
+            return {"status": "pending_confirm", "tool": "facts",
+                    "action": "edit",
+                    "note": "already on record: %s = %s; confirm to update to %s"
+                            % (thing, old.get("value", ""), qty)}
+        made = self.do_create("facts", {"title": thing, "value": qty,
+                                        "source": "user:" + self.user})
+        recs = made.get("records") if isinstance(made, dict) else None
+        return {"status": "done", "tool": "facts", "action": "create",
+                "records": recs or [], "count": 1,
+                "note": "kept: %s = %s. Ask for it and I will read it back "
+                        "with the day you said it." % (thing, qty)}
+
+    def _stock_held(self, text):
+        """What the owner told us they have, for a question about what is left.
+
+        Only a stated amount answers an on-hand question, and only for the thing
+        it names: nothing here counts a purchase as remaining, subtracts what
+        they used or assumes last month's note is still true. The answer says
+        which day the note is from, because a reading that hides its date is a
+        reading that pretends to be current.
+        """
+        if "facts" not in self.tools:
+            return None
+        low = (text or "").lower()
+        for r in self._read("facts"):
+            title = str(r.get("title", "")).lower()
+            if not title or not QUANTITY_RX.match(str(r.get("value", ""))):
+                continue
+            if not _noun_rx(title).search(low):
+                continue
+            told = str(r.get("valid_from") or r.get("created") or "")[:10]
+            return {"status": "done", "tool": "facts", "action": "query",
+                    "records": [r], "count": 1,
+                    "note": "you told me %s: %s = %s (your own record, not a "
+                            "measurement)"
+                            % (("on " + told) if told else "earlier", title,
+                               r.get("value"))}
+        return None
+
     def _intent_correction(self, text):
         """Read a turn that corrects which tool should have answered.
 
@@ -7360,7 +7478,15 @@ class ToolCtl:
         #     refused by name rather than answered from the nearest list or
         #     ledger, which would be a different question answered confidently.
         #     A tool that declares stock takes the question instead.
+        statement = stock_statement(text)
+        if statement is not None:
+            kept = self._remember_stock(*statement)
+            if kept is not None:
+                return kept
         if self._asks_stock(text):
+            held = self._stock_held(text)
+            if held is not None:
+                return held
             return {"status": "abstain", "reason": "no_stock",
                     "advice": NO_STOCK_ADVICE}
 
