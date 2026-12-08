@@ -2437,6 +2437,113 @@ class ToolCtl:
                 continue
             self._phrasing_add(o)
 
+    # ---------- the loop's remembering half: a phrasing it already repaired ----
+    # A capture row is training data for a cycle that has not run yet. This half
+    # pays the same day: once a phrasing has been repaired and the gates accepted
+    # the repair, those exact words are answered by replaying it instead of
+    # asking the model again. The repair is replayed, never trusted - the answer
+    # is recomputed against the store as it stands now, so a lesson that has
+    # stopped being true is found false at the moment it is replayed and dropped.
+
+    REPAIR_LIMIT = 200
+
+    def _repairs_path(self):
+        return os.path.join(self.data, "learned_repairs.json")
+
+    def _repairs_get(self):
+        if getattr(self, "_repairs_cache", None) is None:
+            rows = {}
+            if os.path.exists(self._repairs_path()):
+                try:
+                    with open(self._repairs_path()) as fh:
+                        got = json.load(fh)
+                    if isinstance(got, dict):
+                        rows = got
+                except (ValueError, OSError):
+                    rows = {}
+            self._repairs_cache = rows
+        return self._repairs_cache
+
+    @staticmethod
+    def _repair_key(text):
+        return " ".join((text or "").lower().split())
+
+    def learned_repairs(self):
+        """What this install answers without asking the model a second time."""
+        return [dict(entry, phrase=key)
+                for key, entry in sorted(self._repairs_get().items())]
+
+    def _learned_repair(self, text):
+        """What these exact words meant the last time the gates accepted a repair."""
+        return ((self._repairs_get().get(self._repair_key(text)) or {})
+                .get("repair"))
+
+    def _save_repairs(self):
+        tmp = self._repairs_path() + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(self._repairs_cache, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, self._repairs_path())
+
+    def _remember_repair(self, text, repair, tool):
+        """Keep a repaired phrasing, once the gates have accepted the repair.
+
+        Only the exact words are stored. A lesson the model earned is not the
+        owner saying what they meant, so it covers that sentence and nothing
+        wider: a reworded question takes the ordinary path, and an owner's
+        correction of the same question outranks it by being read first.
+        """
+        key = self._repair_key(text)
+        if not key or not repair:
+            return None
+        rows = self._repairs_get()
+        rows[key] = {"repair": repair, "tool": tool, "source": "decoder",
+                     "created": _now_iso()}
+        if len(rows) > self.REPAIR_LIMIT:
+            # a store that keeps every typo forever is a curation problem
+            # wearing a learning problem's clothes. The oldest go first,
+            # because a phrasing nobody has reached for in that long has stopped
+            # being one this person reaches for.
+            old = sorted(rows, key=lambda k: rows[k].get("created") or "")
+            for k in old[:len(rows) - self.REPAIR_LIMIT]:
+                rows.pop(k, None)
+        self._repairs_cache = rows
+        self._save_repairs()
+        return rows[key]
+
+    def _forget_repair(self, text):
+        """Drop a lesson, because it stopped being true or the owner said so."""
+        rows = self._repairs_get()
+        if rows.pop(self._repair_key(text), None) is None:
+            return False
+        self._repairs_cache = rows
+        self._save_repairs()
+        return True
+
+    def _replay_repair(self, text, repair):
+        """Answer these words the way the accepted repair answered them.
+
+        Returns the answer, or None when the repair no longer holds: the name
+        was deleted, the tool grew a field, the words now point somewhere else.
+        The refusal to answer is a refusal either way, so the caller falls back
+        to the ordinary path rather than serving a stale answer.
+        """
+        self._in_fallback = True
+        try:
+            r2 = self._handle(repair)
+        finally:
+            self._in_fallback = False
+        if r2.get("status") == "abstain":
+            self._forget_repair(text)
+            return None
+        claimed = self._claimed_tool(text)
+        if claimed and r2.get("tool") and r2.get("tool") != claimed:
+            self._forget_repair(text)
+            return None
+        r2["proposed_by"] = "learned repair"
+        r2["original"] = text
+        return r2
+
     def _capture_event(self, text, reason, verdict, proposal=None,
                        replay=None):
         """One capture point, naming the user the row belongs to.
@@ -7444,6 +7551,25 @@ class ToolCtl:
         trace.append({"step": "doorman", "verdict": "abstain",
                       "reason": r.get("reason"),
                       "detail": r.get("detail")})
+        # these exact words were repaired and accepted here before, so the
+        # repairer is not asked again. The lesson is replayed against the store
+        # as it stands now, which costs nothing and cannot be right by accident.
+        # It is skipped when the owner has said where this question belongs:
+        # their instruction is read before routing, and a lesson the model
+        # earned may not overturn it.
+        known = None if self._route_correction else self._learned_repair(text)
+        if known:
+            kept = self._replay_repair(text, known)
+            if kept is not None:
+                trace.append({"step": "learned repair",
+                              "verdict": "answered from the repair these words "
+                                         "earned last time",
+                              "proposal": known})
+                kept["fallback_trace"] = trace
+                return kept
+            trace.append({"step": "learned repair",
+                          "verdict": "the stored repair no longer answers, so "
+                                     "it was forgotten and the repairer asked"})
         if os.environ.get("REBAR_DECODER") != "1":
             # the repairer is not here, so a dead end gets a question instead
             # of nothing: the words may be one slip from a name that IS on the
@@ -7536,13 +7662,17 @@ class ToolCtl:
                                      "lands on another"})
             gp["fallback_trace"] = trace
             return gp
+        # the owner's instruction is read before the replay, because replaying
+        # runs _handle again and that call reassigns the correction slot: read
+        # afterwards it looks like there was never one.
+        owner_tool = (self._route_correction or {}).get("tool")
         self._in_fallback = True
         try:
             r2 = self._handle(prop)
         finally:
             self._in_fallback = False
         if r2.get("status") != "abstain":
-            claimed = self._claimed_tool(text)
+            claimed = owner_tool or self._claimed_tool(text)
             if claimed and r2.get("tool") and r2.get("tool") != claimed:
                 # a repair may fix a typo, but it may not answer a request
                 # that pointed at one tool with a different one
@@ -7559,6 +7689,9 @@ class ToolCtl:
             # phrasing: the request was answered without them, so they named
             # no value. Learned, never enumerated.
             self._learn_phrasing(text, prop)
+            # and the sentence itself is kept, so the same words never cost a
+            # second look at the model
+            self._remember_repair(text, prop, r2.get("tool"))
             self._capture_event(text, r.get("reason"), "accepted", prop,
                            replay={"status": r2.get("status"),
                                    "tool": r2.get("tool"),
