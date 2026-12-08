@@ -3634,24 +3634,31 @@ class ToolCtl:
             out[str(rec.get("id"))] = round(score, 4)
         return out
 
-    def _named_by_title(self, records):
+    def _named_by_title(self, records, generic=None):
         """The one record whose stored title this turn names, or None.
 
         A procedure called "kettle" is named by "descaling the kettle" even
         though no registered noun covers the topic. Naming one record is not
         the same as naming all of them, and asking which one makes the person
         repeat a distinction they already made.
+
+        The generic word for a tool's rows is not a name. A row whose whole name
+        is "expense" is one expense among the others, so "which expense was the
+        most expensive" names the kind of row and not that row, and reading the
+        generic word as a name answered with whichever row happened to be filed
+        under it.
         """
         turn = set(re.findall(r"[a-z0-9]+",
                               getattr(self, "_turn_text", "") or ""))
         if not turn:
             return None
+        generic = {str(g).strip().lower() for g in (generic or [])}
         named = []
         for rec in records:
             own = set(re.findall(
                 r"[a-z0-9]+",
                 str(rec.get("title") or rec.get("item") or "").lower()))
-            if own and own <= turn:
+            if own and own <= turn and not own <= generic:
                 named.append(rec)
         return named[0] if len(named) == 1 else None
 
@@ -3749,7 +3756,8 @@ class ToolCtl:
             if s > 0:
                 cands.append((r, s))
         if not has_ident:
-            one = self._named_by_title(records)
+            one = self._named_by_title(records,
+                                       (t.get("nouns") or {}).get("generic"))
             if one is not None:
                 return ("act", [one], [])
             return ("all", records, [])
@@ -3775,7 +3783,8 @@ class ToolCtl:
         # kettle and says nothing about knives. Asking which one makes the
         # person repeat a distinction the sentence already made.
         if len(tied) > 1:
-            one = self._named_by_title(tied)
+            one = self._named_by_title(tied,
+                                      (t.get("nouns") or {}).get("generic"))
             if one is not None:
                 tied = [one]
         if len(tied) > 1:
@@ -6453,7 +6462,11 @@ class ToolCtl:
                 for word in routes & declared:
                     if re.search(r"\b%s(?:s|es)?\b" % re.escape(word), low):
                         return False
-            return True
+            # A count that names no record type falls through to the rule below
+            # instead of refusing here: "how many meetings do i have" names the
+            # tool and is answered, and "how many items do i have" names neither
+            # and keeps the refusal. Refusing at this point would have answered
+            # the second and lost the first.
         for name in self.tools:
             for form in (name, name[:-1] if name.endswith("s") else name + "s"):
                 if re.search(r"\b%s\b" % re.escape(form), low):

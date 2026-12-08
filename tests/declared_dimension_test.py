@@ -127,5 +127,37 @@ gate("the declared store still lists its own rows",
      r.get("status") == "done" and len(rows) == 3,
      (r.get("status"), r.get("reason"), len(rows)))
 
+# 9-12. the generic word for a tool's rows names a kind of row, not one row. A
+#    row filed under that word must not become the answer to a question that
+#    asks for the extreme over the column, which is what the live archive did
+#    with a row whose item was literally "expense".
+DATA2 = tempfile.mkdtemp(prefix="declared_generic_")
+reg2 = json.load(open(os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "rebartools", "tools_registry.json")))
+ctl2 = tool_ctl.ToolCtl(user="probe", data=DATA2, registry=reg2)
+json.dump([{"id": "l1", "item": "lunch", "amount": 25.0,
+            "date": "2026-05-01"},
+           {"id": "l2", "item": "coffee", "amount": 12.0,
+            "date": "2026-05-02"},
+           {"id": "l3", "item": "expense", "amount": 3.0,
+            "date": "2026-05-03"}],
+          open(os.path.join(ctl2.data, "expenses.json"), "w"))
+
+for text in ("which expense was the most expensive",
+             "which expense cost the most",
+             "what was my most expensive expense"):
+    r = ctl2.handle(text)
+    ext = r.get("extreme") or {}
+    gate("the generic word names rows, not one row: %s" % text,
+         r.get("status") == "done" and r.get("tool") == "expenses"
+         and ext.get("value") == 25.0 and r.get("count") == 3,
+         (r.get("status"), r.get("reason"), r.get("tool"), ext.get("value"),
+          r.get("count")))
+
+r = ctl2.handle("what expenses do i have")
+gate("the row filed under the generic word is still listed",
+     r.get("status") == "done" and len(r.get("records") or []) == 3,
+     (r.get("status"), r.get("reason"), len(r.get("records") or [])))
+
 print("DECLARED-DIMENSION-%s" % ("OK" if fails == 0 else "FAILED"))
 sys.exit(1 if fails else 0)
