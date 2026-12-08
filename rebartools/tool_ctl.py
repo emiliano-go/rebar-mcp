@@ -5377,6 +5377,42 @@ class ToolCtl:
         return {"status": "done", "tool": "facts", "action": "query",
                 "records": hits}
 
+    def _named_subject(self, text, t):
+        """The person a lesson names, when the lesson is about someone else.
+
+        rebar's facts are about their owner: a topic comes from "my <noun>", so
+        "remember that my sister is Ana" is teachable and "remember that Ana is
+        a crane operator" is not, because no possessive names a subject and the
+        name is one the registry has never heard of. Such a sentence fell
+        through to the web, which answered a question about a person with a
+        stranger's biography.
+
+        The subject is what stands in front of " is ", with the teaching words
+        and a leading article taken off, so "Ana is ...", "my friend Ana is ..."
+        and "remember that Ana is ..." all name the same record.
+        """
+        if not t.get("unique_topic"):
+            return None
+        low = text.lower().strip()
+        for lead in ("remember that ", "remember ", "note that ", "note down ",
+                     "note "):
+            if low.startswith(lead):
+                low = low[len(lead):]
+                break
+        if " is " not in low:
+            return None
+        subject = low.split(" is ", 1)[0].strip()
+        subject = re.sub(r"^(?:my|our|their|the|a|an)\s+", "", subject)
+        words = re.findall(r"[a-z0-9][a-z0-9'\-]*", subject)
+        if not words or len(words) > 3:
+            return None
+        if set(words) & (LEARN_STOP - {"my"}):
+            return None
+        if words[0] in ("what", "who", "where", "when", "which", "how", "why",
+                        "do", "does", "did", "can", "could", "should", "would"):
+            return None
+        return " ".join(words)
+
     def _docs_diagram(self, text):
         """A diagram request over the archive: the grounded extract for the
         subject becomes a mermaid outline (topic -> its sentences). An
@@ -7649,7 +7685,8 @@ class ToolCtl:
                 else:
                     novel = None
                     if not t.get("unique_topic") or fields.get("value"):
-                        if not HOSTILE_RE.search(text):
+                        if not HOSTILE_RE.search(text) \
+                                and not self._named_subject(text, t):
                             novel = self._novel_noun(text, tool, t)
                             if not novel and not t.get("unique_topic"):
                                 # multi-word items ("olive oil") are
@@ -7682,16 +7719,19 @@ class ToolCtl:
                                 "action": "create",
                                 "note": "'%s' is not on your list yet - "
                                         "confirm to add it" % novel}
-                    # nothing can name this record - refuse rather than
-                    # write one no query could ever address. A near-miss name
-                    # is normally the decoder's to repair; when it has nothing
-                    # to offer, _intent_fallback asks instead (one question,
-                    # never a guess written as a record)
-                    return {"status": "abstain",
-                            "reason": "no_subject",
-                            "tool": tool,
-                            "note": "create would produce an unnamed "
-                                    "record"}
+                    named = self._named_subject(text, t)
+                    if not named:
+                        # nothing can name this record - refuse rather than
+                        # write one no query could ever address. A near-miss
+                        # name is normally the decoder's to repair; when it has
+                        # nothing to offer, _intent_fallback asks instead (one
+                        # question, never a guess written as a record)
+                        return {"status": "abstain",
+                                "reason": "no_subject",
+                                "tool": tool,
+                                "note": "create would produce an unnamed "
+                                        "record"}
+                    fields[name_f] = named
             if "source" in t["fields"]:
                 # multi-user provenance: who taught this record
                 fields["source"] = "user:" + self.user
