@@ -186,6 +186,43 @@ GROUP_Q = re.compile(r"\b(?:grouped by|group by|broken down by|breakdown by|"
 # everything, which is the failure this row exists to avoid.
 COMPARE_Q = re.compile(r"\bversus\b|\bvs\.?\b|\bcompared (?:to|with)\b", re.I)
 
+# A qualifier is the thing a question narrows to: "on a submarine", "for the
+# boiler". Words that only shape the request ("in total", "of everything") or
+# name a time are not qualifiers, so a question asking for a plain total keeps
+# working while a question asking for one thing's total is not answered with
+# everything's. Dates are already consumed into fields before this matters.
+QUALIFIER_Q = re.compile(
+    r"\b(?:on|for|about|at|from|with|regarding|under|over|in)\s+"
+    r"(?:the|a|an|my|our|any|some|this|that)?\s*"
+    r"([a-z][a-z']{2,30})", re.I)
+
+DATE_WORDS = set(WEEK) | set(DAY_PARTS) | {
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+    "yesterday", "week", "month", "year", "day", "night", "noon",
+    "weekend", "time", "now", "then"}
+
+SHAPE_WORDS = set("""total all everything overall whole sum count number
+average mean each per piece item thing rest both neither either
+the a an my me i you your it its this these those there here
+much many more most less least few several some any
+list show tell give""".split())
+
+
+def qualifier_word(text):
+    """The one thing a question narrows to, when it names exactly one.
+
+    "how much did i spend on a submarine" narrows to the submarine. Words that
+    shape the request rather than name a subject are skipped, because "how much
+    did i spend in total" must keep answering and it restricts on nothing.
+    """
+    for m in QUALIFIER_Q.finditer(text or ""):
+        w = m.group(1).strip().lower()
+        if w in SHAPE_WORDS or w in DATE_WORDS:
+            continue
+        return w
+    return None
+
 
 def field_named(spec, word):
     """The declared field a question named, or None. Plurals are accepted."""
@@ -7892,6 +7929,30 @@ class ToolCtl:
                         "tool": tool, "detail": early["note"]}
         mode, cands, near = self.resolve(tool, fields,
                                           query_mode=(action == "query"))
+        if mode == "all" and action == "query":
+            # A query that extracts nothing names the whole archive, and "how
+            # much did i spend on a submarine" is such a query: no value, no
+            # noun, no date, so the total of everything was spoken as the total
+            # for submarines. Real rows and right arithmetic do not make that
+            # the answer to the question asked. When the qualifier does match
+            # records it becomes the filter; when it matches none there is no
+            # number to give and saying so is the only answer that is not about
+            # something else.
+            word = qualifier_word(text)
+            if word:
+                narrowed = [r for r in cands
+                            if word in str(r.get("item",
+                                                 r.get("title", ""))).lower()]
+                if not narrowed:
+                    return {"status": "abstain", "reason": "no_record",
+                            "tool": tool,
+                            "note": ("nothing here is about %s, so there is no "
+                                     "such figure to give. Ask for the total on "
+                                     "its own and I will give you the %d "
+                                     "record(s) held." % (word, len(cands)))}
+                cands = narrowed
+                mode = "act"
+                fields["_narrowed_to"] = word
         if mode == "none":
             if tool != "facts":
                 fr = self._facts_rescue(fields)
@@ -7929,6 +7990,11 @@ class ToolCtl:
                 return out
             out = {"status": "done", "tool": tool, "action": "query",
                    "records": cands, "count": len(cands)}
+            if fields.get("_narrowed_to"):
+                # the answer says which word narrowed it, so a figure covering
+                # part of the archive is never taken for the whole of it
+                out["note"] = ("only records that mention %s" %
+                               fields["_narrowed_to"])
             money_f = next((f for f, ty in t["fields"].items()
                             if ty == "money"), None)
             if money_f:
