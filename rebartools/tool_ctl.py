@@ -849,6 +849,13 @@ DOCS_SAVE_RE = re.compile(
 DOCS_FORGET_RE = re.compile(
     r"\b(?:forget|clear|drop|unload)\b[^.?!]*\b(?:docs?|documents?|archive|"
     r"files?|notes?)\b", re.I)
+# One named document. The target has to carry an extension, because "forget my
+# notes" is as likely to mean the whole archive as one file, and guessing wrong
+# here deletes the wrong thing.
+DOCS_FORGET_ONE_RE = re.compile(
+    r"\b(?:forget|drop|unload)\b\s+(?:the\s+|my\s+|our\s+)?"
+    r"([\w][\w .\-]{0,80}?\.(?:md|markdown|txt|rst|pdf|docx?|html?|csv|json))\b",
+    re.I)
 # a trailing "make me a summary" rides on a real question ("What is X?
 # Make me a summary"): answer the question, refuse the summary honestly
 DOCS_SUMMARY_RE = re.compile(
@@ -4388,14 +4395,18 @@ class ToolCtl:
             sys.stderr.write("rebar totem mirror delete failed: %s\n" % e)
             return None
 
-    def _totem_forget_documentary(self):
-        """Delete the memory of every document this owner's archive held.
+    def _totem_forget_documentary(self, names=None):
+        """Delete the memory of the documents this owner's archive held.
 
         Forgetting the archive used to stop at the index and the manifest. The
         sections written at ingest stayed in the store under their own ids and
         went on answering questions about a file the owner had just removed, so
         the action reported success over contents it had kept. A forget that
         leaves the memory behind is worse than no forget at all.
+
+        One document can be forgotten on its own by naming it, which is the unit
+        the review asks for: an archive cleared as a whole is a blunter tool than
+        an owner needs when one file was wrong.
 
         Only this owner's items are removed. Documentary tags name the file a
         section came from, never the person it belongs to, so the filter is each
@@ -4411,11 +4422,15 @@ class ToolCtl:
         except Exception as e:
             sys.stderr.write("rebar totem docs forget failed: %s\n" % e)
             return {"forgotten": 0, "reason": "failed"}
+        wanted = {str(n).strip().lower() for n in (names or []) if str(n).strip()}
         gone, failed = 0, 0
         for it in items:
             if not isinstance(it, dict):
                 continue
-            if (it.get("metadata") or {}).get("rebar_user") != self.user:
+            meta = it.get("metadata") or {}
+            if meta.get("rebar_user") != self.user:
+                continue
+            if wanted and str(meta.get("file") or "").strip().lower() not in wanted:
                 continue
             mid = it.get("id")
             if not mid:
@@ -5378,6 +5393,15 @@ class ToolCtl:
         if files is None:
             return {"status": "abstain", "reason": "no_tool",
                     "detail": "docs path not found: %s" % src}
+        excluded = self._docs_excluded()
+        if excluded:
+            if os.path.isfile(src):
+                # reading that very file again is asking for it back
+                self._docs_include(os.path.basename(src))
+            else:
+                # a forgotten file stays forgotten when its folder is read
+                files = [f for f in files
+                         if os.path.basename(f).lower() not in excluded]
         if len(files) > DOCS_MAX_FILES:
             return {"status": "abstain", "reason": "no_tool",
                     "detail": "docs folder exceeds %d files" % DOCS_MAX_FILES}
@@ -5396,8 +5420,12 @@ class ToolCtl:
                                   % (DOCS_MAX_BYTES // 1024 // 1024)}
             kept.append(f)
         if not kept:
-            return {"status": "abstain", "reason": "no_tool",
-                    "detail": "no readable files in %s" % src}
+            detail = "no readable files in %s" % src
+            if not files:
+                # told apart from unreadable, because the answer to "read it
+                # again" is different when the file was forgotten on purpose
+                detail = "every file in %s is forgotten" % src
+            return {"status": "abstain", "reason": "no_tool", "detail": detail}
         doc, L, ctx = ingest.ingest_files(kept)
         self.docs = {"doc": doc, "L": L, "ctx": ctx, "files": kept,
                      "skipped": skipped, "source": src}
@@ -5430,13 +5458,82 @@ class ToolCtl:
         except Exception as e:
             sys.stderr.write("rebar docs reload failed: %s\n" % e)
 
-    def _docs_forget(self):
+    def _docs_excluded(self):
+        """The file names this archive is not holding any more.
+
+        The manifest lists folders, so a restart re-ingests everything in them.
+        A document forgotten on its own would come back on the next start unless
+        the forget is written down, and a forget that lasts until the next start
+        is not a forget.
+        """
+        try:
+            man = json.load(open(self._docs_manifest_path()))
+        except Exception:
+            return set()
+        if not isinstance(man, dict):
+            return set()
+        return {str(n).strip().lower() for n in (man.get("forgotten") or [])
+                if str(n).strip()}
+
+    def _docs_include(self, name):
+        """A forgotten file that is ingested again rejoins the archive.
+
+        The exclusion is what keeps a forgotten file out when its folder is read
+        again, so it has to be withdrawn when the owner asks for that file by
+        name, or the request would be silently ignored by its own record.
+        """
+        try:
+            man = json.load(open(self._docs_manifest_path()))
+        except Exception:
+            return
+        if not isinstance(man, dict):
+            return
+        held = [n for n in (man.get("forgotten") or []) if isinstance(n, str)]
+        kept = [n for n in held if n.lower() != name.lower()]
+        if len(kept) == len(held):
+            return
+        man["forgotten"] = kept
+        try:
+            json.dump(man, open(self._docs_manifest_path(), "w"))
+        except Exception as e:
+            sys.stderr.write("rebar docs exclusion write failed: %s\n" % e)
+
+    def _docs_forget(self, name=None):
         ok, note = self.policy.allowed(self.user, {
             "kind": "docs", "tool": "docs", "action": "forget",
             "mutation": True, "spec": BUILTIN_SPECS["docs"]})
         if not ok:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "docs", "action": "forget", "note": note}
+        name = os.path.basename(str(name or "").strip()) or None
+        if name:
+            # One document. The index holds the whole archive as one body, so it
+            # is dropped and rebuilt on the next use without this file, and the
+            # name goes into the manifest because the manifest records folders:
+            # without the exclusion the file reads straight back on the restart.
+            self.docs = None
+            try:
+                man = json.load(open(self._docs_manifest_path()))
+            except Exception:
+                man = {}
+            if not isinstance(man, dict):
+                man = {}
+            held = [n for n in (man.get("forgotten") or []) if isinstance(n, str)]
+            if name.lower() not in [n.lower() for n in held]:
+                held.append(name)
+            man["forgotten"] = held
+            man.setdefault("paths", [])
+            try:
+                json.dump(man, open(self._docs_manifest_path(), "w"))
+            except Exception as e:
+                sys.stderr.write("rebar docs exclusion write failed: %s\n" % e)
+            try:
+                forgotten = self._totem_forget_documentary([name])
+            except Exception as e:
+                sys.stderr.write("rebar totem docs forget failed: %s\n" % e)
+                forgotten = {"forgotten": 0, "reason": "failed"}
+            return {"status": "done", "tool": "docs", "action": "forget",
+                    "document": name, "memory": forgotten}
         self.docs = None
         if os.path.exists(self._docs_manifest_path()):
             os.remove(self._docs_manifest_path())
@@ -5579,6 +5676,11 @@ class ToolCtl:
         m = DOCS_SAVE_RE.search(text)
         if m:
             return self._docs_save(m.group(1).strip().strip(".,;:!?"))
+        one = DOCS_FORGET_ONE_RE.search(text)
+        if one:
+            # a named file, not the archive: the review asks that one document be
+            # forgettable, and the whole-archive forget is the blunt version
+            return self._docs_forget(one.group(1).strip())
         if DOCS_FORGET_RE.search(text):
             # A forget with no archive loaded is a finished forget, not a
             # sentence this engine cannot read. Abstaining here answered "forget
