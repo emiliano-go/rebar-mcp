@@ -52,6 +52,7 @@ ENGINE BEHAVIOUR EVERY TOOL INHERITS
 ADDING A TOOL = one registry entry + one archive file. Zero engine changes.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -717,6 +718,21 @@ def _verb_hit(low, verbs):
     return False
 
 
+def _derived_id(rec):
+    """A stable id for a record that was written without one.
+
+    The archive is documented as readable and editable, so the loader may not
+    assume an id is there. It hashes the content rather than counting rows,
+    because a confirmation can outlive the turn that built it: an edit or a
+    delete names the record by id, and a positional id would point at a
+    different row once anything above it was removed. Same content, same id, in
+    any process and any order.
+    """
+    body = json.dumps({k: v for k, v in rec.items() if k != "id"},
+                      sort_keys=True, default=str)
+    return "x" + hashlib.sha1(body.encode("utf-8")).hexdigest()[:8]
+
+
 def _cond_writes(cond):
     """Does the condition itself instruct a write?
 
@@ -1044,7 +1060,21 @@ class ToolCtl:
 
     def _load(self, tool):
         with open(self._path(tool)) as fh:
-            return json.load(fh)
+            records = json.load(fh)
+        # an id is derived rather than assumed: every edit, delete and
+        # ambiguity question names a record by it, and one hand edited row
+        # without one used to turn that question into a KeyError
+        seen = set()
+        for rec in records:
+            rid = rec.get("id")
+            if not rid:
+                rid, n = _derived_id(rec), 1
+                while rid in seen:
+                    n += 1
+                    rid = "%s-%d" % (_derived_id(rec), n)
+                rec["id"] = rid
+            seen.add(rec["id"])
+        return records
 
     def _save(self, tool, records):
         with open(self._path(tool), "w") as fh:
