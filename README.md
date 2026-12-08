@@ -17,6 +17,14 @@ on its own:
 
 Pure standard library. No torch, no model, no GPU.
 
+## Related
+
+Three public repositories make up rebar:
+
+- [emiliano-go/rebar](https://github.com/emiliano-go/rebar): the model, the grammar, the intent decoder, the benchmarks. This package is the organ whose refusals that model repairs.
+- [emiliano-go/rebar-mcp](https://github.com/emiliano-go/rebar-mcp): this one, the fifteen record tools and the MCP face of them.
+- [emiliano-go/dsh-rebar](https://github.com/emiliano-go/dsh-rebar): the harness fork whose composer carries the chips, the records drawer and the tool palette that call in here.
+
 ## Running it
 
     python -m rebartools.server --list        # the MCP tool list
