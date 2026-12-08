@@ -185,6 +185,14 @@ PLAN_SPLIT_RE = re.compile(
 # conditional plan: 'if <condition>, (then) <action>' - resolved at parse,
 # never deferred: the user confirms the RESOLVED plan, not a hidden branch
 IF_RE = re.compile(r"^\s*if\s+(.+?),\s*(?:then\s+)?(.+)$", re.IGNORECASE)
+# a conditional that FOLLOWS other clauses ('add milk, then add eggs, and if
+# milk is added then log lunch'). Tested before the splitter, because a
+# conditional that reaches the splitter becomes part of its neighbour's
+# wording and its consequence runs unconditionally.
+PLAN_IF_RES = (
+    re.compile(r"^if\s+(.+?)\s+then\s+(.+)$", re.IGNORECASE | re.DOTALL),
+    re.compile(r"^if\s+(.+?),\s*(?:then\s+)?(.+)$", re.IGNORECASE | re.DOTALL),
+)
 COND_TAIL_RE = re.compile(r"\b(?:is|are|was|were)\s+(.+)$", re.IGNORECASE)
 COND_STOP = {"the", "my", "a", "an", "on", "at", "in", "to", "of", "not"}
 # ';' is deliberately NOT a split marker: it is the classic injection
@@ -707,6 +715,21 @@ def _verb_hit(low, verbs):
         if (" %s " % v) in padded or low.startswith(v + " ") or v in toks:
             return True
     return False
+
+
+def _cond_writes(cond):
+    """Does the condition itself instruct a write?
+
+    'add milk to my list' would write, so it cannot serve as a condition.
+    'milk is added' instructs nothing: the write verb is a participle, and
+    the clause is a lookup of what is already on record. Refusing the second
+    owes the reader a wrong answer, so the participle test comes first."""
+    low = cond.lower()
+    if re.search(r"\b(?:is|are|was|were|be|been|being|gets?|got|has|have|had)"
+                 r"\s+(?:\w+(?:ed|en)|added|bought|logged|recorded|done|set)\b",
+                 low):
+        return False
+    return _verb_hit(low, CREATE_VERBS + EDIT_VERBS + DELETE_VERBS)
 
 
 def _verb_positions(low, verbs):
@@ -2535,6 +2558,16 @@ class ToolCtl:
             out = self._plan_conditional(text)
             if out is not None:
                 return out
+        # a conditional after other clauses compiles to a step of its own,
+        # so its consequence cannot ride along inside a neighbour's wording
+        if not active:
+            csteps = self._plan_conditional_steps(text)
+            if isinstance(csteps, dict):
+                return csteps
+            if csteps:
+                self.plan = {"steps": csteps, "bindings": {}}
+                self._plan_save()
+                return self._plan_run()
         # compose: explicit sequencing, every clause carrying an action verb
         clauses = self._plan_split(text)
         if clauses:
@@ -2554,6 +2587,61 @@ class ToolCtl:
             self._plan_save()
             return self._plan_run()
         return None
+
+    def _plan_if_parts(self, text):
+        """Find an 'if' that is not the whole request.
+
+        Returns (head, cond, action) when a conditional follows some other
+        clause, None otherwise. A leading 'if' is left to _plan_conditional,
+        which resolves it before any plan exists."""
+        for m in re.finditer(r"\bif\b", text, re.IGNORECASE):
+            pos = m.start()
+            if not text[:pos].strip(" ,;:."):
+                continue        # a leading conditional, not this path
+            tail = text[pos:]
+            for rx in PLAN_IF_RES:
+                cm = rx.match(tail)
+                if not cm:
+                    continue
+                action = cm.group(2).strip()
+                if _verb_hit(action.lower(), CREATE_VERBS + EDIT_VERBS
+                             + DELETE_VERBS + QUERY_VERBS):
+                    # the head ends at the connector, not after it: a
+                    # dangling 'and' becomes a step's own wording
+                    head = re.sub(r"[,\s]*\b(?:and|then|also)\s*$", "",
+                                  text[:pos].strip(" ,;:."))
+                    return (head, cm.group(1).strip(), action)
+        return None
+
+    def _plan_conditional_steps(self, text):
+        """Steps for a request carrying a conditional after other work.
+
+        The condition becomes a step of its own with a kind, never wording
+        glued onto a neighbour: gluing is exactly how 'add eggs, and if milk
+        is added' used to run its consequence unconditionally. Returns a
+        response dict when the conditional must be refused, a list of steps
+        when it compiles, None when there is no such conditional."""
+        parts = self._plan_if_parts(text)
+        if parts is None:
+            return None
+        head, cond, action = parts
+        lowc = cond.lower()
+        if (not QUESTION_SHAPE.search(lowc)
+                and not lowc.startswith(QUERY_VERBS)
+                and _cond_writes(cond)):
+            return {"status": "abstain", "reason": "unsupported",
+                    "tool": "plan",
+                    "detail": "conditions are lookups only - '%s' would "
+                              "write something. Drop the 'if' to run it, "
+                              "or restate the condition as a question."
+                              % cond}
+        steps = [{"text": h, "status": "pending", "result": None}
+                 for h in (self._plan_split(head) or [head])]
+        steps.append({"text": "if " + cond, "status": "pending",
+                      "result": None, "kind": "condition", "cond": cond})
+        for a in (self._plan_split(action) or [action]):
+            steps.append({"text": a, "status": "pending", "result": None})
+        return steps
 
     def _plan_split(self, text):
         # captured separators sit at odd indices: raw[2i-1] is the boundary
@@ -2644,6 +2732,14 @@ class ToolCtl:
         tail = (m.group(1) if m else cond).strip().strip(".?!")
         low = tail.lower()
         subj = rec.get("title", rec.get("item", rec.get("id", "it")))
+        # 'is added', 'is on the list', 'is there': the condition asks whether
+        # the thing is on record, and the lookup already answered that.
+        # Comparing the completion verb as if it were a value would call a
+        # thing that IS there a mismatch.
+        if re.match(r"^(?:added|created|logged|recorded|bought|ordered|"
+                    r"there|present|done|set|tracked|complete|completed|"
+                    r"on the list|in the list|on my list|in my list)\b", low):
+            return (True, "on record: %s" % subj)
         d = self._rec_date(rec)
         from datetime import datetime, timedelta
         try:
@@ -2705,6 +2801,43 @@ class ToolCtl:
                     % (subj, tail))
         return (None, "cannot compare '%s' against %s" % (tail, subj))
 
+    def _cond_lookup(self, cond):
+        """Run a condition as a READ-ONLY lookup.
+
+        Returns (records, blocked): blocked is True when answering the
+        condition would have written something, which is refused rather than
+        evaluated. The lookup subject must not carry its own threshold, so
+        the predicate tail is stripped or the query filters on 'tomorrow' and
+        finds nothing."""
+        saved_plan, saved_pending = self.plan, self.pending
+        # a lookup runs outside the plan it belongs to: an active plan with
+        # pending steps would otherwise answer the condition with 'a plan is
+        # still in progress' instead of looking the thing up
+        self.plan, self.pending = None, None
+        r, wrote = None, False
+        try:
+            cq = COND_TAIL_RE.sub(" ", cond)
+            cq = re.sub(r"\s*\b(?:before|after|on|in)\s+[^,]+$", " ", cq,
+                        flags=re.IGNORECASE)
+            cq = " ".join(cq.split()) or cond
+            for form in (cq, "when " + cq, "what " + cq):
+                rr = self._handle(form)
+                if rr.get("status") == "pending_confirm" \
+                        or rr.get("action") in ("create", "edit", "delete"):
+                    # a write is not an answer: note that answering this
+                    # would have written, drop the half-made proposal and
+                    # keep looking for a plain lookup
+                    wrote = True
+                    self.pending = None
+                    continue
+                if rr.get("status") == "done" and rr.get("action") == "query" \
+                        and rr.get("records"):
+                    r = rr
+                    break
+        finally:
+            self.plan, self.pending = saved_plan, saved_pending
+        return (r["records"] if r else None), (r is None and wrote)
+
     def _plan_conditional(self, text):
         """'if <condition>, (then) <action>' - resolved at parse time.
 
@@ -2731,47 +2864,28 @@ class ToolCtl:
         lowc = cond.lower()
         if (not QUESTION_SHAPE.search(lowc)
                 and not lowc.startswith(QUERY_VERBS)
-                and _verb_hit(lowc, CREATE_VERBS + EDIT_VERBS
-                              + DELETE_VERBS)):
+                and _cond_writes(cond)):
             return {"status": "abstain", "reason": "unsupported",
                     "tool": "plan",
                     "detail": "conditions are lookups only - '%s' would "
                               "write something. Drop the 'if' to run it, "
                               "or restate the condition as a question."
                               % cond}
-        saved_plan, saved_pending = self.plan, self.pending
-        r = None
-        try:
-            # the lookup subject must not carry its own threshold: strip
-            # the predicate tail or the query filters on "tomorrow" and
-            # finds nothing (the clause would poison its own lookup)
-            cq = COND_TAIL_RE.sub(" ", cond)
-            cq = re.sub(r"\s*\b(?:before|after|on|in)\s+[^,]+$", " ", cq,
-                        flags=re.IGNORECASE)
-            cq = " ".join(cq.split()) or cond
-            for form in (cq, "when " + cq, "what " + cq):
-                rr = self._handle(form)
-                if rr.get("status") == "pending_confirm" \
-                        or rr.get("action") in ("create", "edit", "delete"):
-                    return {"status": "abstain", "reason": "unsupported",
-                            "tool": "plan",
-                            "detail": "conditions are lookups only - '%s' "
-                                      "would write. Drop the 'if' to run it."
-                                      % cond}
-                if rr.get("status") == "done" and rr.get("action") == "query" \
-                        and rr.get("records"):
-                    r = rr
-                    break
-        finally:
-            self.plan, self.pending = saved_plan, saved_pending
-        if r is None:
+        records, blocked = self._cond_lookup(cond)
+        if blocked:
+            return {"status": "abstain", "reason": "unsupported",
+                    "tool": "plan",
+                    "detail": "conditions are lookups only - '%s' "
+                              "would write. Drop the 'if' to run it."
+                              % cond}
+        if records is None:
             return {"status": "abstain", "reason": "condition_unknown",
                     "tool": "plan",
                     "question": "I can't tell whether '%s' - nothing on "
                                 "record answers it. Say '%s' to run it "
                                 "anyway, or restate the condition."
                                 % (cond, action)}
-        verdict, why = self._cond_verdict(cond, r["records"][0])
+        verdict, why = self._cond_verdict(cond, records[0])
         if verdict is None:
             return {"status": "abstain", "reason": "condition_unknown",
                     "tool": "plan",
@@ -2938,6 +3052,45 @@ class ToolCtl:
                         "action": "complete", "plan": steps,
                         "results": results}
             s = p["steps"][idx]
+            if s.get("kind") == "condition":
+                cond = s.get("cond") or s["text"]
+                records, blocked = self._cond_lookup(cond)
+                if blocked:
+                    s["status"] = "repair"
+                    self._plan_save()
+                    return {"status": "plan_repair", "tool": "plan",
+                            "reason": "unsupported",
+                            "question": ("The condition '%s' would have to "
+                                         "write something, and a condition "
+                                         "may only look things up. Restate it "
+                                         "as a question, or say 'skip this "
+                                         "step'." % cond),
+                            "plan": self._plan_summary()}
+                verdict, why = None, "nothing on record answers it"
+                if records is not None:
+                    verdict, why = self._cond_verdict(cond, records[0])
+                if verdict is None:
+                    s["status"] = "repair"
+                    self._plan_save()
+                    return {"status": "plan_repair", "tool": "plan",
+                            "reason": "condition_unknown",
+                            "question": ("I can't tell whether '%s' (%s), "
+                                         "so the step after it stays pending. "
+                                         "Restate the condition, or say 'skip "
+                                         "this step'." % (cond, why)),
+                            "plan": self._plan_summary()}
+                s["status"] = "done"
+                s["result"] = {"status": "done", "tool": "plan",
+                               "action": "condition", "note": why}
+                if not verdict:
+                    # a false condition means its consequence does not run:
+                    # skip it visibly rather than executing it anyway
+                    j = idx + 1
+                    if j < len(p["steps"]):
+                        p["steps"][j]["status"] = "skipped"
+                        p["steps"][j]["note"] = why
+                self._plan_save()
+                continue
             text = self._plan_prepare(s["text"], p, idx)
             if text is None:
                 s["status"] = "repair"
