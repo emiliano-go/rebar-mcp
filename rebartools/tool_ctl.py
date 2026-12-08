@@ -1860,6 +1860,7 @@ class ToolCtl:
         if len(words) > 1 and verdict == "separate":
             d["kind:" + words[-2]] = "separate"
         self._labels_save(d)
+        self._totem_note_procedure(lab, verdict)
 
     def _kind_verdict(self, word):
         """What your answers settled about a modifier word itself."""
@@ -3807,6 +3808,51 @@ class ToolCtl:
                                    reason="rebar forget by user:%s" % self.user)
         except Exception as e:
             sys.stderr.write("rebar totem mirror delete failed: %s\n" % e)
+            return None
+
+    def _totem_note_procedure(self, label, verdict):
+        """Remember a rule the owner settled, as a procedure rather than data.
+
+        A record mirror copies what is stored. This copies what was *learned*:
+        the owner was asked about a label and answered, and that answer is how
+        to act next time ("olive oil is its own line"). It is tagged procedural
+        because it says what to do, not what is true, and the same label
+        settled again supersedes the earlier statement instead of accumulating
+        a second, contradicting rule.
+        """
+        c = self._totem()
+        if c is None:
+            return None
+        lab = (label or "").strip().lower()
+        if not lab or verdict not in ("separate", "same"):
+            return None
+        action = ("its own line" if verdict == "separate"
+                  else "the same line as its kind")
+        statement = ("%s settled that %s is %s on a list."
+                     % (self.user, lab, action))
+        title = "rebar procedure: %s is %s" % (lab, action)
+        meta = {"rebar": True, "rebar_user": self.user,
+                "memory": "procedural", "label": lab, "verdict": verdict,
+                "observation":
+                "a labelling rule the owner settled by answering a question"}
+        tags = ["rebar", "procedure", "user:" + self.user, "label:" + lab]
+        try:
+            mid = None
+            for it in (c.memory_search(query=lab, tags=["rebar", "procedure"],
+                                       limit=8) or []):
+                if str(it.get("title", "")).startswith(
+                        "rebar procedure: %s is " % lab):
+                    mid = it.get("id")
+                    break
+            if mid:
+                return c.memory_update(
+                    mid, statement=statement, title=title, metadata=meta,
+                    reason="rebar procedure resettled by user:%s" % self.user)
+            return c.memory_create(
+                "observation", title, statement, tags, metadata=meta,
+                asserted_by="user")
+        except Exception as e:
+            sys.stderr.write("rebar totem procedure note failed: %s\n" % e)
             return None
 
     def _facts_rescue(self, fields):
