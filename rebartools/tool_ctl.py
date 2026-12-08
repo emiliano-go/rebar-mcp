@@ -7423,11 +7423,18 @@ class ToolCtl:
                     # a personal question is never answered from the open
                     # internet. With nothing on record the honest reply is
                     # that nothing is on record, and the trace says so.
-                    return {"status": "abstain", "reason": "no_record",
-                            "detail": ("nothing in your records mentions "
-                                       "that"),
-                            "note": ("asks about your own records, so it is "
-                                     "not answered from the web")}
+                    refused = {"status": "abstain", "reason": "no_record",
+                               "detail": ("nothing in your records mentions "
+                                          "that"),
+                               "note": ("asks about your own records, so it "
+                                        "is not answered from the web")}
+                    if r.get("fallback_trace"):
+                        # this guard answers over the top of a model call that
+                        # already happened, so it carries that path across:
+                        # otherwise the answer looks like one nothing spent a
+                        # call on, and "why" claims to show the whole way here
+                        refused["fallback_trace"] = r["fallback_trace"]
+                    return refused
                 if (self._auto_web and isinstance(r, dict)
                         and r.get("status") == "abstain"
                         and r.get("reason") == "no_tool"
