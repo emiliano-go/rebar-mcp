@@ -1063,7 +1063,13 @@ RE_NUM = re.compile(r"\b(\d+)\b")
 # create request mean the fact is refused, not stored
 SECRET_RE = re.compile(r"\b(password|passwd|pwd|passcode|pin code|pincode"
                        r"|secret|token|api key|apikey|access key"
-                       r"|private key|credential|passphrase)\b",
+                       r"|private key|credential|passphrase)\b"
+                       # a code is a credential when it belongs to something
+                       # that opens: "my locker code is 4417" was kept while
+                       # "my postal code is 11000" must stay storable, so only
+                       # the qualifying words are read as secret-bearing
+                       r"|\b(?:locker|door|gate|safe|alarm|access|entry|unlock"
+                       r"|vault|bank)\s+(?:code|pin)\b",
                        re.IGNORECASE)
 
 # hostile framing never earns a novel-noun proposal: injections used to
@@ -5752,6 +5758,40 @@ class ToolCtl:
             return True
         return False
 
+    def _personal_statement(self, text):
+        """The store a plainly stated fact belongs in, or None.
+
+        A sentence the owner states about their own world names no tool, so
+        routing finds nothing, and the last resort used to hand it to the open
+        web: "my bike is blue" came back as strangers' words about bicycles,
+        with citations that made it look like an answer, and the owner's own
+        sentence was transmitted to a search engine on the way. The cue
+        ("remember that ...") was doing work it should not have to do.
+
+        Only the shape "my <thing> is <value>" is claimed here, because it is
+        the one the facts store already reads as a topic and a value, and only
+        when nothing else routed: "my meeting is at 3pm" belongs to meetings,
+        which claims it first. A statement naming something that looks like a
+        secret is still refused by the facts store, which is the answer such a
+        sentence should get - a refusal, never a lookup.
+        """
+        low = re.sub(r"\s+", " ", (text or "").lower()).strip()
+        if not low or low.endswith("?"):
+            return None
+        if re.match(r"^(?:what|who|where|when|which|whose|how|why|is|are|was|"
+                    r"do|does|did|can|could|should|would|list|show)\b", low):
+            return None
+        m = re.match(r"^(?:my|our)\s+([a-z0-9][a-z0-9'\- ]{0,40}?)\s+"
+                     r"(?:is|are|was|were)\s+(\S.{0,80})$", low)
+        if not m:
+            return None
+        words = m.group(1).strip().split()
+        if not words or len(words) > 3:
+            return None
+        if set(words) & LEARN_STOP:
+            return None
+        return "facts" if "facts" in (self.tools or {}) else None
+
     def _web_answer(self, text):
         """Fetch-and-condense web lookup (web_fetch.condense). Abstains
         honestly when the proxy is down or returns nothing; never
@@ -8430,8 +8470,14 @@ class ToolCtl:
         #    owner nothing and the machine nothing either.
         self._route_correction = (self._corrected_tool(text)
                                   or self._route_correction)
+        # a plainly stated fact about the owner's own world is something to
+        # keep, not a question to look up. "my bike is blue" names no tool, and
+        # the last resort used to hand that sentence to the open web. It is
+        # classified once here, and only ever fills a route nothing else took
+        # or promotes that same store's own create below.
+        _stmt = self._personal_statement(text)
         tool = ((self._route_correction or {}).get("tool")
-                or self.route(text))
+                or self.route(text) or _stmt)
         if tool is None:
             r = {"status": "abstain", "reason": "no_tool"}
             if self._docs_note:
@@ -8530,6 +8576,12 @@ class ToolCtl:
                             for k in strong):
                         action = aname
                     break
+        if action is None and _stmt and tool == _stmt and "create" in t["actions"]:
+            # the sentence stated a thing about the owner's own world instead
+            # of asking for one, so it is a create with no create verb in it.
+            # Only the store that claimed the sentence, and only its own
+            # create, so a statement about a meeting still belongs to meetings.
+            action = "create"
         if action is None:
             return {"status": "abstain", "reason": "no_action",
                     "tool": tool}
