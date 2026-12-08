@@ -1102,7 +1102,7 @@
    "store": "facts.json",
    "status": "present",
    "validity": "valid_from plus per-field was",
-   "retrieval": "exact title, then fuzzy"
+   "retrieval": "exact title, then idf-weighted lexical rank, no embedding model"
   },
   "episodic": {
    "store": [
@@ -1118,7 +1118,7 @@
    "store": "procedures.json",
    "status": "present",
    "validity": "valid_from plus per-field was",
-   "retrieval": "exact title, then tool mention"
+   "retrieval": "exact title, then tool mention, then lexical rank"
   },
   "documentary": {
    "store": "docs.txt",

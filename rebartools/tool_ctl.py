@@ -2997,6 +2997,66 @@ class ToolCtl:
         return None
 
     # ---------- resolution ----------
+    def _rank(self, tool, records, turn):
+        """How well each record answers this turn, with no embedding model.
+
+        Two arms, combined. How rare a matched word is in this store, because a
+        rare word is evidence and "the" is not. Whether the match is in the
+        record's own name rather than buried in its body, because a name is what
+        the person used to ask. A one-slip arm keeps the typo and the plural
+        that lexical identity alone would drop.
+
+        It deliberately does not need a vector index. The review asks for hybrid
+        retrieval that does not require embeddings, and the machine this runs on
+        is the reason: a second model to score passages would cost more than the
+        answer is worth, and it would have to be shipped, quantised and trusted.
+        Lexical identity, weighted by rarity and position, is what a person's own
+        records can support.
+        """
+        import math
+        self._rank_calls = getattr(self, "_rank_calls", 0) + 1
+        stop = set(("the", "and", "for", "with", "that", "this", "what",
+                    "which", "who", "when", "where", "how", "was", "were",
+                    "are", "is", "did", "does", "you", "your", "about",
+                    "from", "into", "than", "then", "they", "them", "there",
+                    "here", "have", "has", "had", "not", "but", "all", "any"))
+        toks = [w for w in re.findall(r"[a-z0-9]+", (turn or "").lower())
+                if len(w) >= 3 and w not in stop]
+        if not toks or not records:
+            return {}
+        fields = list((self.tools.get(tool) or {}).get("fields") or {})
+        rows = []
+        for rec in records:
+            head = " ".join(str(rec.get(k, "")) for k in
+                            ("title", "item")).lower()
+            body = " ".join(str(rec.get(f, "")) for f in fields).lower()
+            rows.append((rec, head, body))
+        total = float(len(rows) + 1)
+        seen = dict((w, 0) for w in toks)
+        for _, _, body in rows:
+            for w in toks:
+                if w in body:
+                    seen[w] += 1
+        out = {}
+        for rec, head, body in rows:
+            score = 0.0
+            for w in toks:
+                idf = 1.0 + math.log(total / (1.0 + seen[w]))
+                if w in head:
+                    score += 2.0 * idf
+                elif w in body:
+                    score += 1.0 * idf
+                elif len(w) >= 5 and any(
+                        _one_slip(t, w)
+                        for t in re.findall(r"[a-z0-9]+", body)):
+                    score += 0.5 * idf
+            # Nothing here rewards being newer. Recency is not what the person
+            # said, and a ranker that prefers the latest row would break a tie
+            # the sentence never broke, which is the guess this arm exists to
+            # avoid making.
+            out[str(rec.get("id"))] = round(score, 4)
+        return out
+
     def _named_by_title(self, records):
         """The one record whose stored title this turn names, or None.
 
@@ -3118,10 +3178,18 @@ class ToolCtl:
             return ("all", records, [])
         if not cands:
             return ("none", [], [rs[:3] for rs in near.values()])
+        rank = self._rank(tool, [r for r, _ in cands],
+                          getattr(self, "_turn_text", ""))
         if query_mode:
-            cands.sort(key=lambda x: (-x[1], str(x[0].get("id"))))
+            # A list is read top down, so the best match goes first: the
+            # registry score says which records qualify, the rank says which of
+            # them answers this turn.
+            cands.sort(key=lambda x: (-x[1],
+                                      -rank.get(str(x[0].get("id")), 0),
+                                      str(x[0].get("id"))))
             return ("act", [r for r, s in cands], [])
-        cands.sort(key=lambda x: (-x[1], str(x[0].get("id"))))
+        cands.sort(key=lambda x: (-x[1], -rank.get(str(x[0].get("id")), 0),
+                                  str(x[0].get("id"))))
         top = cands[0][1]
         tied = [r for r, s in cands if s == top]
         # A tie is only real when the turn could not tell the records apart.
@@ -3133,6 +3201,17 @@ class ToolCtl:
             one = self._named_by_title(tied)
             if one is not None:
                 tied = [one]
+        if len(tied) > 1:
+            # Two records can both be named and still not be equally good
+            # answers. This is the hybrid arm and it only speaks inside a tie,
+            # so a choice the registry already made is never overruled, but a
+            # tie the store itself can separate stops being a question for the
+            # person.
+            best = max(rank.get(str(r.get("id")), 0) for r in tied)
+            winners = [r for r in tied
+                       if rank.get(str(r.get("id")), 0) == best]
+            if best > 0 and len(winners) == 1:
+                tied = winners
         if len(tied) == 1:
             return ("act", tied, [])
         if len(cands) > 1 and top - cands[1][1] >= 2:
