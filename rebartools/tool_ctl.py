@@ -1492,6 +1492,167 @@ class ToolCtl:
         d[lab] = verdict
         self._labels_save(d)
 
+    def _label_seen_modifiers(self, tool):
+        """Modifier words already in use as part of a name on this list.
+
+        The real-word literature is blunt about the hard case: a slip between
+        two ordinary words cannot be caught by distance, because detection is
+        the problem and the cure is a confusion set - the candidates that could
+        plausibly be meant. The only honest source for that set is the
+        vocabulary the person already has, so it is mined here from their own
+        records instead of being shipped in code. A word that names a kind
+        somewhere on the list ("olive" in "olive oil") is a material, and a
+        material can stand as its own line.
+        """
+        t = self.tools.get(tool) or {}
+        fields = t.get("fields") or {}
+        name_f = ("item" if "item" in fields else
+                  ("title" if "title" in fields else None))
+        if not name_f:
+            return set()
+        out = set()
+        try:
+            recs = self._load(tool)
+        except Exception:
+            return out
+        for r in recs:
+            lab = str(r.get(name_f) or "").strip().lower()
+            words = [w for w in re.split(r"[^a-z0-9']+", lab) if len(w) > 2]
+            if len(words) > 1:
+                out.update(words[:-1])
+        return out
+
+    def _modifier_kind(self, tool, word):
+        """What a modifier is: "material", "describing", or None.
+
+        Three sources in order of authority - what your answers settled, what
+        your own list already shows, and last the small sets in code. The code
+        sets are a starting point for a new person, never the ceiling: a
+        second machine with the same list behaves like one that has answered,
+        because the list is itself evidence. Where the data disagrees with the
+        list, the data wins in both directions - a word this person uses to
+        name a separate line is a material even when the shipped set calls it
+        a size.
+        """
+        w = (word or "").strip().lower()
+        if not w:
+            return None
+        if w in self.QUALIFIERS:
+            kind = "describing"
+        elif w in self.CONSTITUENTS:
+            kind = "material"
+        else:
+            kind = None
+        if tool and w in self._label_seen_modifiers(tool):
+            kind = "material"
+        return kind
+
+    def _ask_about_the_near_name(self, tool, text, prop=None):
+        """Ask when the words are one slip from exactly one name on the list
+        and the repair is not that name.
+
+        A real-word slip is where distance alone fails: "olive coil" is two
+        ordinary words, not a misspelt one, so the evidence has to be a
+        candidate drawn from the person's own list. With exactly one candidate
+        and a repair that lands somewhere else, the repair is choosing between
+        two plausible answers - and that choice belongs to the person, not to
+        the model. Returns the pending reply, or None when there is nothing to
+        ask about (or the repair already agrees with the candidate).
+        """
+        if not tool:
+            return None
+        t = self.tools.get(tool) or {}
+        fields = t.get("fields") or {}
+        name_f = ("item" if "item" in fields else
+                  ("title" if "title" in fields else None))
+        if not name_f:
+            return None
+        guess = self._guess_label(tool, name_f, text)
+        if not guess:
+            return None
+        if prop is not None and guess.lower() in prop.lower():
+            return None
+        return self._guess_pending(tool, text)
+
+    # ---------- phrasing words learned from accepted repairs ----------
+    def _phrasing_path(self):
+        return os.path.join(self.data, "phrasing.json")
+
+    def _phrasing_get(self):
+        """Words an accepted repair already showed to be phrasing.
+
+        _COPY_STOP is a seed, never the answer: a curated verb list is always
+        one verb short, and the only honest judge of "this word carried no
+        value the answer needed" is a repair the person accepted.
+        """
+        try:
+            d = json.load(open(self._phrasing_path()))
+        except Exception:
+            return set()
+        if isinstance(d, list):
+            words = d
+        elif isinstance(d, dict) and isinstance(d.get("words"), list):
+            words = d["words"]
+        else:
+            return set()
+        return set(str(x).strip().lower() for x in words if str(x).strip())
+
+    def _phrasing_add(self, word):
+        w = (word or "").strip().lower()
+        if len(w) < 3:
+            return
+        cur = self._phrasing_get()
+        if w in cur:
+            return
+        cur.add(w)
+        tmp = self._phrasing_path() + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(sorted(cur), fh, indent=1)
+            fh.write("\n")
+        os.replace(tmp, self._phrasing_path())
+
+    def _value_words(self):
+        """Every token that could name a value: record names, tool nouns."""
+        toks = set(self._grammar_tokens())
+        for name, t in self.tools.items():
+            for n in ((t.get("nouns") or {}).get("specific") or []):
+                toks.add(str(n).lower())
+            fields = t.get("fields") or {}
+            name_f = ("item" if "item" in fields else
+                      ("title" if "title" in fields else None))
+            if not name_f:
+                continue
+            try:
+                recs = self._load(name)
+            except Exception:
+                continue
+            for r in recs:
+                for w in re.split(r"[^a-z0-9']+",
+                                  str(r.get(name_f) or "").lower()):
+                    if len(w) > 2:
+                        toks.add(w)
+        return toks
+
+    def _learn_phrasing(self, orig, prop):
+        """A word an accepted repair dropped was phrasing, not a value.
+
+        The request was answered without it, so it named no value the answer
+        needed. This is the loop that ends the curation: every accepted repair
+        widens the vocabulary, and nothing value-shaped is ever learned - a
+        name on the list, a tool's noun or a number stays strict.
+        """
+        ptoks = set(re.findall(r"[a-z0-9:/]+", prop.lower()))
+        keep = ptoks | self._grammar_tokens() | self._COPY_STOP
+        values = None
+        for o in set(re.findall(r"[a-z0-9:/]+", orig.lower())):
+            if o in keep or len(o) < 3 or any(ch.isdigit() for ch in o):
+                continue
+            if values is None:
+                values = self._value_words()
+            if o in values:
+                continue
+            self._phrasing_add(o)
+
     @staticmethod
     def _edit_le(a, b, k):
         """True when damerau(a, b) <= k (band early-exit). A transposition
@@ -1561,6 +1722,31 @@ class ToolCtl:
                     n += fuzzy
             if n:
                 hits[name] = n
+        if not hits:
+            # Nothing matched exactly, which is the only place fuzz may speak
+            # about WEAK keywords: when a tool is already named, its real
+            # vocabulary decides and a guess must not add a second tool. A weak
+            # keyword is an ordinary word, so it needs both length and a single
+            # candidate - "shoppng" is one slip from "shopping", but if two
+            # tools could be meant the words name nothing and the request falls
+            # through to the decoder, which is where a genuine ambiguity
+            # belongs. Both sides need length: at five letters the ordinary
+            # words collide ("rules" is one slip from "roles", and a probe for
+            # the system prompt must not reach the jobs board), so the floor is
+            # seven on the keyword and on the typed word alike.
+            near_hits = {}
+            for name, t in self.tools.items():
+                n = 0.0
+                for k in t["keywords"]:
+                    if len(k) < 7 or " " in k or ":" in k:
+                        continue
+                    if any(len(w) >= 7 and self._edit_le(w, k, 1)
+                           for w in toks):
+                        n += len(k)
+                if n:
+                    near_hits[name] = n
+            if len(near_hits) == 1:
+                hits.update(near_hits)
         if not hits:
             return None
         top = max(hits.values())
@@ -4203,8 +4389,10 @@ class ToolCtl:
         # vanishes is the decoder editing the ask.
         ptoks = set(re.findall(r"[a-z0-9:/]+", prop.lower()))
         # a word is allowed to survive as a repair: "sped" against "spend" is
-        # grammar misspelt, treated exactly like a value misspelt
-        keep = ptoks | gram | self._COPY_STOP
+        # grammar misspelt, treated exactly like a value misspelt. The stop set
+        # and the learned phrasing words are the two halves of "this word was
+        # carrying the phrasing, not a value" - the seed and the feedback.
+        keep = ptoks | gram | self._COPY_STOP | self._phrasing_get()
         for o in otoks:
             if o in keep:
                 continue
@@ -4482,6 +4670,20 @@ class ToolCtl:
             return r
         trace.append({"step": "copy gate",
                       "verdict": "ok - the proposal only echoes your words"})
+        # before replaying: when these words are one slip from exactly one name
+        # already on the list and the repair is not that name, the repair is
+        # choosing between two plausible answers. That choice is the person's,
+        # so ask first rather than write the wrong one quietly.
+        gp = (self._ask_about_the_near_name(r.get("tool"), text, prop)
+              if r.get("reason") in ("no_subject", "ambiguous") else None)
+        if gp is not None:
+            capture.record(text, r.get("reason"), "name_disagreement", prop)
+            trace.append({"step": "replay",
+                          "verdict": "asked first - the words are one slip "
+                                     "from a name on your list and the repair "
+                                     "lands on another"})
+            gp["fallback_trace"] = trace
+            return gp
         self._in_fallback = True
         try:
             r2 = self._handle(prop)
@@ -4501,6 +4703,10 @@ class ToolCtl:
                                          "tool" % (claimed, r2.get("tool"))})
                 r["fallback_trace"] = trace
                 return r
+            # an accepted repair just taught the gate which words were
+            # phrasing: the request was answered without them, so they named
+            # no value. Learned, never enumerated.
+            self._learn_phrasing(text, prop)
             capture.record(text, r.get("reason"), "accepted", prop,
                            replay={"status": r2.get("status"),
                                    "tool": r2.get("tool"),
@@ -5285,20 +5491,38 @@ class ToolCtl:
                         # describing the product already on the list, not
                         # naming a new one: "large eggs" is eggs, "whole milk"
                         # is milk. Written, never asked about.
+                        seen_mods = self._label_seen_modifiers(tool)
+                        kinds = [self._modifier_kind(tool, w) for w in mods]
                         describes = bool(mods) and all(
-                            w in self.QUALIFIERS for w in mods)
+                            k == "describing" for k in kinds)
+                        # a material the list ALREADY uses names a kind that
+                        # gets its own line, so that is a question worth
+                        # asking. Evidence from the data only: the shipped
+                        # CONSTITUENTS set must not make an empty list ask
+                        # about a material nobody has yet.
+                        material = next((w for w in mods if w in seen_mods),
+                                        None)
                         near = self._near_label(tool, name_f, label)
                         verdict = self._label_verdict(label)
                         # ask only while the answer is unknown: your own
                         # earlier answer settles this label for good, and a
-                        # qualifier never asked in the first place
-                        if near or (verdict is None and not describes
-                                    and self._on_list(tool, name_f, bare)):
+                        # qualifier never asked in the first place. A material
+                        # asks on its own only for a label the list does not
+                        # already hold - repeating an entry is not a question.
+                        if near or (verdict is None and not describes and (
+                                self._on_list(tool, name_f, bare)
+                                or (material and not self._on_list(
+                                    tool, name_f, label)))):
                             if near:
                                 note = ("you already have '%s' - is '%s' that "
                                         "same thing, or a second one? say "
                                         "confirm to add it as its own entry"
                                         % (near, label))
+                            elif material:
+                                note = ("'%s' already names a kind on your "
+                                        "list - is '%s' its own line? say "
+                                        "confirm to add it as its own entry"
+                                        % (material, label))
                             else:
                                 note = ("you already have '%s' - is '%s' the "
                                         "same thing, or a second one? say "

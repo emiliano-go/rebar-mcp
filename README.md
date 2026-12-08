@@ -123,7 +123,7 @@ and measure words a number introduces (`two cloves garlic` is garlic, `a punnet
 of berries` is berries). There is no cap: `organic free range eggs` keeps all
 three.
 
-Nothing is asked about a new label. Three questions remain, and each one is a
+Nothing is asked about a new label. Four questions remain, and each one is a
 real ambiguity:
 
 - **a different product under a longer name** - the bare noun is already on the
@@ -136,17 +136,51 @@ real ambiguity:
 - **a dead end** - the create cannot name a record at all because the name is
   unknown, and the words are a slip from a name that IS on the list (`olive
   coil`). When the intent decoder has a repair it owns that; when it has none,
-  the organ asks instead of refusing with nothing.
+  the organ asks instead of refusing with nothing;
+- **a repair that disagrees with the only candidate** - the words are one slip
+  from exactly one name on the list and the repair lands somewhere else, as
+  `olive coil` repaired to `add oil` would. Two plausible answers with no
+  evidence to choose between them is the person's decision, so it is asked
+  first, before anything is written.
 
 A modifier that only says how much or what state describes the thing already
 there and is written without a question: `large eggs` beside `eggs` is eggs in a
-size, `whole milk` beside `milk` is milk. `QUALIFIERS`, `CONSTITUENTS` and
-`LABEL_STOP` sit beside the label rule in `tool_ctl.py`, in code so they can be
-read and grown - and they are only the starting point, because **the answer
-settles the label**, in `label_verdicts.json`. An unlisted material such as
-`teff oil` therefore asks once and never again: "confirm" settles it as its own
-thing, "no" settles it as the thing already on the list, and later adds of the
-same words fold into that entry instead of making a second line.
+size, `whole milk` beside `milk` is milk. Which class a modifier belongs to comes
+from three sources, in order of authority:
+
+1. **what your answers settled** (`label_verdicts.json`): "confirm" makes a label
+   its own thing, "no" folds it into the plain noun, and the same words ask at
+   most once;
+2. **what your own list already shows**: a word your records already use to name
+   a kind (`olive` in `olive oil`) is a material, so a second machine with the
+   same list behaves like one that has answered - nothing has to be carried over,
+   because the list is itself the evidence;
+3. **the sets in code** (`QUALIFIERS`, `CONSTITUENTS`), which are a starting point
+   for a new person and never the ceiling. Where the data disagrees with the
+   sets, the data wins in both directions: a word this person uses to name a
+   separate line is a material even when the shipped set calls it a size.
+
+## Repairs
+
+A repair fixes phrasing; it never edits the request. Two gates enforce that, and
+both learn instead of being enumerated:
+
+- **the copy gate runs both ways.** Nothing in the proposal may be invented, and
+  nothing you typed may vanish: `how much did i sped on dinner` was once repaired
+  to `how much did i spend`, answering a total when the question was about
+  dinner. A dropped word may survive as a near miss (a typo being fixed) or be
+  known to carry no value. `_COPY_STOP` is only the seed for that, and every
+  repair you accept adds the words it dropped to `phrasing.json` - which is how
+  an unfamiliar phrasing verb stops being rejected after one success. Nothing
+  value-shaped is ever learned: a name on the list, a tool's own noun or a number
+  stays strict.
+- **routing tolerates one slip, and only where the tool is otherwise named.** A
+  misspelt strong keyword (`sped` for `spend`) counts at half weight once an
+  exact keyword or one of the tool's own nouns names it. A misspelt weak keyword
+  (`shoppng` for `shopping`) is considered only when nothing matched exactly, is
+  at least seven letters on both sides, and names exactly one tool. At five
+  letters ordinary words collide - `rules` is one slip from `roles` - and a probe
+  for the system prompt must never reach the jobs board.
 
 ## Tests
 
