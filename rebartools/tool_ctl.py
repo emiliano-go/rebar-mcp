@@ -358,6 +358,18 @@ def _now_iso():
     import datetime
     return datetime.datetime.now().isoformat(timespec="seconds")
 
+
+def _now_stamp():
+    """The instant a value became true, precise enough to order corrections.
+
+    Whole-second timestamps collapsed a create and the correction that followed
+    it into one instant, so the window a value was true for could not say it had
+    ever changed. The journal and the `created` fields keep the readable stamp;
+    validity windows take this one.
+    """
+    import datetime
+    return datetime.datetime.now().isoformat(timespec="microseconds")
+
 DOCS_RE = re.compile(
     r"\b(?:read|load|ingest|index|open)\s+(?:the\s+|my\s+)?(?:whole\s+|entire\s+)?"
     r"(?:docs?|documents?|files?|notes?|archive|folder|directory|markdown|"
@@ -3179,7 +3191,7 @@ class ToolCtl:
         # the moment a record became true is part of the record: without it a
         # correction cannot say when the old value stopped applying, and the
         # store could not answer "what was it before"
-        rec.setdefault("valid_from", _now_iso())
+        rec.setdefault("valid_from", _now_stamp())
         self._derive_relations(tool, rec)
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)
@@ -3237,7 +3249,7 @@ class ToolCtl:
         for r in records:
             if r["id"] == rec["id"]:
                 before = dict(r)
-                now = _now_iso()
+                now = _now_stamp()
                 # A correction does not destroy what it corrects. Every field
                 # whose value actually changes moves its old value into `was`
                 # with the window it was true for, so the store can answer what
@@ -5502,6 +5514,55 @@ class ToolCtl:
         return None
 
     def handle(self, text, files=None, on_event=None):
+        """One choke point, so no answer reaches a caller bare.
+
+        Everything a turn can answer goes through here and comes back carrying
+        the evidence for it when it came from a store. See `_with_evidence`.
+        """
+        return self._with_evidence(
+            self._handle_turn(text, files=files, on_event=on_event))
+
+    def _with_evidence(self, result):
+        """Every answer about the person's records says where it came from.
+
+        A value without provenance cannot be told apart from a guess, which is
+        the one failure this product cannot afford. An answer that came from a
+        store names the tool, the archive, the record, the window the value was
+        true for and the fact that a store rather than a model produced it. An
+        abstention carries no evidence at all: there is nothing to cite, and
+        inventing a citation would be worse than the abstention it decorates.
+        """
+        if not isinstance(result, dict) or result.get("status") != "done":
+            return result
+        if "evidence" in result:
+            return result
+        tool = result.get("tool")
+        recs = result.get("records")
+        if not isinstance(tool, str) or not isinstance(recs, list) or not recs:
+            return result
+        spec = self.tools.get(tool) or {}
+        archive = spec.get("archive")
+        if not archive:
+            return result
+        cites = []
+        for rec in recs[:6]:
+            if not isinstance(rec, dict):
+                continue
+            cite = {"tool": tool, "archive": archive, "id": rec.get("id"),
+                    "title": rec.get("title") or rec.get("item"),
+                    "verified": "stored"}
+            # A record written before the store kept windows has no known
+            # start, and reading one off a file timestamp would be exactly the
+            # fabrication this field exists to prevent, so it says unknown.
+            cite["since"] = rec.get("valid_from") or "unknown"
+            if rec.get("source"):
+                cite["source"] = rec["source"]
+            cites.append(cite)
+        if cites:
+            result["evidence"] = cites
+        return result
+
+    def _handle_turn(self, text, files=None, on_event=None):
         with self._lock, self._turn_lock():
             self._on_event = on_event
             try:
