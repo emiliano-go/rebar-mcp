@@ -4373,6 +4373,17 @@ class ToolCtl:
             return None
         return self._docs_ingest(path, bool(DOCS_ALL_RE.search(text)))
 
+    def _surface(self, name):
+        """The declared surface, or {} when the registry does not describe it.
+
+        Surfaces are the answer paths that are not record tools: the open web,
+        the documentary archive, smalltalk. The declaration says where an
+        answer comes from, what counts as evidence for it, and whether it may
+        answer a question about the user's own records. An undeclared surface
+        reads as {}, and every guard that uses one fails closed on that.
+        """
+        return (self.registry.get("surfaces") or {}).get(name) or {}
+
     def _personal_ask(self, text):
         """True when the turn asks about the user's own records.
 
@@ -5443,7 +5454,9 @@ class ToolCtl:
                 # cited, and never fired for a one-word junk fragment.
                 if (isinstance(r, dict) and r.get("status") == "abstain"
                         and r.get("reason") == "no_tool"
-                        and self._personal_ask(text)):
+                        and self._personal_ask(text)
+                        and self._surface("web").get(
+                            "may_answer_personal") is not True):
                     # a personal question is never answered from the open
                     # internet. With nothing on record the honest reply is
                     # that nothing is on record, and the trace says so.
@@ -5454,7 +5467,8 @@ class ToolCtl:
                                      "not answered from the web")}
                 if (self._auto_web and isinstance(r, dict)
                         and r.get("status") == "abstain"
-                        and r.get("reason") == "no_tool"):
+                        and r.get("reason") == "no_tool"
+                        and self._surface("web").get("level") == "external"):
                     tq2 = (text or "").strip()
                     shaped = (tq2.endswith("?") or len(tq2.split()) >= 3
                               or re.match(r"^(?:who|what|when|where|"

@@ -989,6 +989,26 @@
    }
   }
  ],
+ "surfaces": {
+  "web": {
+   "level": "external",
+   "evidence": "source-url",
+   "may_answer_personal": false,
+   "probe": "network"
+  },
+  "docs": {
+   "level": "store",
+   "evidence": "passage",
+   "may_answer_personal": true,
+   "probe": "archive"
+  },
+  "smalltalk": {
+   "level": "compute",
+   "evidence": "template",
+   "may_answer_personal": true,
+   "probe": "none"
+  }
+ },
  "smalltalk": {
   "hi": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
   "hello": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
