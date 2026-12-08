@@ -6,6 +6,7 @@ same tool and the create action - not that the phrasing merely looks plausible.
 """
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -27,6 +28,21 @@ KNOWN = {"travel": "Rome", "crm": "acme", "issues": "login", "jobs": "backend",
 registry = json.load(open(tool_ctl.BUNDLED))
 ctl = tool_ctl.ToolCtl(user="default", data=DATA)
 fails = 0
+
+# A skeleton is written against the registry, so a renamed field has to fail
+# HERE and by name instead of surfacing later as a confusing refusal.
+for spec in registry["tools"]:
+    entry = server.PHRASING.get(spec["name"])
+    if entry is None:
+        print("FAIL %-14s no phrasing for this tool" % spec["name"])
+        fails += 1
+        continue
+    for lead, _tail in (entry if isinstance(entry, list) else [entry]):
+        for ph in re.findall(r"{(\w+)}", lead):
+            if ph not in (spec.get("fields") or {}):
+                print("FAIL %-14s skeleton names '%s', which is not a field "
+                      "of this tool" % (spec["name"], ph))
+                fails += 1
 
 for spec in registry["tools"]:
     name = spec["name"]
@@ -50,6 +66,21 @@ for spec in registry["tools"]:
                                      out.get("status") or out.get("reason")))
     if not ok:
         fails += 1
+
+# A trip named only by its title still renders, through the second shape.
+travel = next(s for s in registry["tools"] if s["name"] == "travel")
+try:
+    sentence = server._sentence(travel, "create",
+                                {"action": "create", "title": "rome"})
+    out = ctl.handle(sentence)
+    ok = out.get("tool") == "travel" and out.get("action") == "create"
+    print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", "travel-title",
+                                     sentence, out.get("status")))
+    if not ok:
+        fails += 1
+except ValueError as e:
+    print("FAIL travel-title render: %s" % e)
+    fails += 1
 
 print("\n%d tool(s) failed" % fails)
 sys.exit(1 if fails else 0)

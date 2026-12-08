@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 from . import tool_ctl
 
@@ -92,7 +93,11 @@ PHRASING = {
     "meds": ("i took my {title}", {"time": "at {v}"}),
     "subscriptions": ("add a subscription: {title}",
                       {"amount": "{v} a month", "renewal": "renewing {v}"}),
-    "travel": ("add a trip to {city}", {"title": "for {v}", "date": "on {v}"}),
+    # a trip is named by its city or by its title: whichever the caller gave
+    "travel": [("add a trip to {city}",
+                {"date": "on {v}", "title": "for {v}"}),
+               ("add a trip: {title}",
+                {"city": "to {v}", "date": "on {v}"})],
     "jobs": ("log a job: {title}", {"applied": "applied {v}"}),
     "messages": ("add a message: {title}", {"recipient": "to {v}"}),
     "facts": ("remember that my {title} is {value}", {}),
@@ -117,23 +122,30 @@ def _sentence(spec, action, args):
         raise ValueError("%s has no phrasing here yet; pass `text` with the "
                          "request in your own words, which is what the engine "
                          "validates anyway" % name)
-    lead, tail = phrasing
     fields = spec.get("fields") or {}
     slots = {}
     for field, typ in fields.items():
         if field in args and args[field] not in (None, ""):
             slots[field] = args[field]
-    try:
-        text = lead.format(**slots)
-    except KeyError as e:
-        raise ValueError("%s needs %s for a %s; say it in words with `text` "
-                         "instead" % (name, e, action))
-    used = set(re.findall(r"{(\w+)}", lead))
-    parts = [text]
-    for field, clause in tail.items():
-        if field in slots and field not in used:
-            parts.append(clause.format(v=slots[field]))
-    return " ".join(" ".join(parts).split())
+    # A tool may have more than one natural shape ("a trip to Rome", "a trip:
+    # Rome"), so the first skeleton whose placeholders are all supplied wins
+    # and a partial call degrades into the shape it can fill.
+    variants = phrasing if isinstance(phrasing, list) else [phrasing]
+    missing = None
+    for lead, tail in variants:
+        try:
+            text = lead.format(**slots)
+        except KeyError as e:
+            missing = missing or e
+            continue
+        used = set(re.findall(r"{(\w+)}", lead))
+        parts = [text]
+        for field, clause in tail.items():
+            if field in slots and field not in used:
+                parts.append(clause.format(v=slots[field]))
+        return " ".join(" ".join(parts).split())
+    raise ValueError("%s needs %s for a %s; say it in words with `text` "
+                     "instead" % (name, missing, action))
 
 
 def call(ctrl, name, args):
@@ -224,15 +236,58 @@ def main(argv=None):
                     help="print the MCP tool list and exit")
     ap.add_argument("--selftest", action="store_true",
                     help="create and read one record in a scratch archive")
+    ap.add_argument("--where", action="store_true",
+                    help="print where the registry and the archives live, and "
+                         "what is in them")
     ap.add_argument("--data", default=None, help="data directory to use")
     ns = ap.parse_args(argv)
     ctrl = _controller(ns.data)
     if ns.list:
         print(json.dumps({"tools": mcp_tools(ctrl)}, indent=2))
         return 0
+    if ns.where:
+        return _where(ctrl)
     if ns.selftest:
+        # a self-test writes real records, so it writes into its own scratch
+        # archive unless the caller named one
+        if ns.data is None:
+            ctrl = _controller(os.path.join(
+                tempfile.mkdtemp(prefix="rebartools_selftest_"), "tool_data"))
         return _selftest(ctrl)
     serve(ctrl)
+    return 0
+
+
+def _where(ctrl):
+    """A fresh clone's first question: where does data go, and is it empty
+    because nothing is there yet or because something is wrong."""
+    own = os.path.abspath(getattr(ctrl, "data", "") or "")
+    user = getattr(ctrl, "user", "") or ""
+    users = own
+    if os.path.basename(own) == user \
+            and os.path.basename(os.path.dirname(own)) == "users":
+        users = os.path.dirname(own)
+    root = os.path.dirname(users)
+    total = 0
+    for name in sorted(ctrl.tools):
+        try:
+            total += len(ctrl._load(name))
+        except Exception:
+            pass
+    reg = getattr(tool_ctl, "BUNDLED", None)
+    print("registry  %s" % (os.path.abspath(reg) if reg else "(unknown)"))
+    print("data root %s" % (root if os.path.isdir(root)
+                            else "%s  (absent - created on the first write)"
+                            % root))
+    print("this user %s" % own)
+    print("tools     %d" % len(ctrl.tools))
+    print("records   %d" % total)
+    print("users     %s" % (", ".join(sorted(os.listdir(users)))
+                            if os.path.isdir(users) else "none yet"))
+    if not total:
+        print("\nNothing is stored here yet. A clone starts empty on purpose: "
+              "the repo carries the tools, not records. Point --data (or "
+              "REBAR_TOOL_DATA) at an archive directory to read one.")
     return 0
 
 

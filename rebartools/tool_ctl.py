@@ -1213,7 +1213,8 @@ class ToolCtl:
 
     NOVEL_FILLER = set("""that this these those it its you your me i we us
     can could would should will just really very oh hey please thanks ok
-    okay some any buy get need want today tomorrow yesterday next week
+    okay my our their his her some any buy get need want today tomorrow
+    yesterday next week
     month day time morning afternoon evening night stuff thing things
     the a an and or of to in at on for with by from as is are was were
     be been not no yes new one two also about into over under after
@@ -1266,6 +1267,42 @@ class ToolCtl:
                 return w
             return None
         return None
+
+    QUANT_WORDS = set("""dozen half kilo kilos pack packs bag bags bottle
+    bottles box boxes can cans jar jars loaf loaves bunch bunches carton
+    cartons pound pounds lb lbs kg gram grams litre liter litres liters
+    slice slices piece pieces cup cups""".split())
+
+    NUMBER_WORDS = set("""one two three four five six seven eight nine ten
+    eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen
+    nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred
+    thousand couple few several""".split())
+
+    def _label_phrase(self, text, noun):
+        """The label a create names: a matched noun plus the words directly
+        in front of it, when those words modify it rather than form grammar.
+
+        "olive oil" is not "oil" and "peanut butter" is not "butter" - the
+        modifier is part of what was asked for. Grammar, verbs, numbers and
+        quantities in front of the noun ("add 3 apples", "a dozen eggs") are
+        not.
+        """
+        low = text.lower()
+        m = _noun_rx(noun).search(low)
+        if not m:
+            return noun
+        mods = []
+        for raw in reversed(low[:m.start()].split()):
+            w = raw.strip(",.!?;:'\"()")
+            if not w or w.isdigit() or w in self.NUMBER_WORDS \
+                    or w in self.NOVEL_FILLER or w in self.QUANT_WORDS \
+                    or w in CREATE_VERBS or w in EDIT_VERBS \
+                    or w in DELETE_VERBS or w in QUERY_VERBS or w in WEEK:
+                break
+            mods.append(w)
+            if len(mods) >= 2:
+                break
+        return " ".join(list(reversed(mods)) + [m.group(0)])
 
     @staticmethod
     def _edit_le(a, b, k):
@@ -4892,6 +4929,30 @@ class ToolCtl:
                     cand = self._learn_clean(gm.group(1))
                     if cand and not (set(cand.split()) & LEARN_STOP):
                         fields[name_f] = cand
+            if name_f and not fields.get(name_f) and nouns.get("specific"):
+                # A label confirmed in an earlier turn names this record even
+                # when a wider noun also matched ("olive oil" is the thing,
+                # "oil" its tail).
+                known = self._learned_in(text)
+                if known:
+                    fields[name_f] = known
+                elif len(nouns["specific"]) == 1:
+                    # A matched noun with a modifier in front is a new LABEL,
+                    # not the noun itself: writing "oil" for "olive oil"
+                    # loses what was asked for. The label takes the same
+                    # confirm a brand-new noun gets, and confirming it
+                    # teaches the label, so the next add is immediate.
+                    label = self._label_phrase(text, nouns["specific"][0])
+                    if len(label.split()) > 1 \
+                            and not HOSTILE_RE.search(text):
+                        fields[name_f] = label
+                        self.pending = {"action": "create", "tool": tool,
+                                        "changes": dict(fields),
+                                        "novel": label}
+                        return {"status": "pending_confirm", "tool": tool,
+                                "action": "create",
+                                "note": "'%s' is not on your list yet - "
+                                        "confirm to add it" % label}
             if name_f and not fields.get(name_f) \
                     and not nouns.get("specific") \
                     and not gen_ok and not who_ok:

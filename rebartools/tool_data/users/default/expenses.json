@@ -178,5 +178,15 @@
   "id": "e36",
   "amount": 25,
   "item": "lunch"
+ },
+ {
+  "id": "e37",
+  "amount": 12,
+  "item": "expense"
+ },
+ {
+  "id": "e38",
+  "amount": 3.5,
+  "item": "coffee"
  }
 ]
