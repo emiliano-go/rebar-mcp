@@ -166,6 +166,109 @@ class RulePolicy(AccessPolicy):
         return out
 
 
+PRIVILEGES = ("read", "local_write", "external_read", "external_write",
+              "destructive", "administrative")
+
+_DESTRUCTIVE_ACTIONS = ("delete", "forget")
+_WRITE_ACTIONS = ("create", "edit", "ingest")
+_ADMIN_ACTIONS = ("register_tool", "unregister_tool")
+
+
+def required_privilege(req):
+    """The one capability a request needs, from its kind and its action."""
+    if (req.get("kind") or "tool") == "admin":
+        return "administrative"
+    action = str(req.get("action") or "")
+    if action in _DESTRUCTIVE_ACTIONS:
+        return "destructive"
+    if action in _ADMIN_ACTIONS:
+        return "administrative"
+    if action in _WRITE_ACTIONS:
+        return "local_write"
+    return "read"
+
+
+def declared_privileges(spec):
+    """What a tool spec promises, and nothing beyond it.
+
+    A spec with no capability block at all is an old or generated one; it
+    gets read and writes to its own archive, which is what a record store
+    does, and never delete or anything off the machine. A spec that has a
+    capability block but no privileges list is held to read alone, so a
+    tool written against the newer contract cannot silently keep writes.
+    """
+    cap = (spec or {}).get("capability")
+    if not isinstance(cap, dict):
+        return ("read", "local_write")
+    got = cap.get("privileges")
+    if not isinstance(got, list):
+        return ("read",)
+    return tuple(p for p in got if isinstance(p, str))
+
+
+class CapabilityPolicy(AccessPolicy):
+    """Declared capabilities, conservative by default.
+
+    Each tool declares the privileges it needs in its registry entry, and a
+    request needing one the tool did not declare is refused. Deleting needs
+    'destructive' and touching the registry needs 'administrative', so
+    neither arrives by implication: installing a tool grants exactly what
+    its manifest names and no more.
+
+    It wraps another policy rather than replacing it, so a harness's rules
+    still run first: their denial wins and this layer can only narrow. The
+    spec travels on the request (req["spec"]), so the policy needs no view
+    of the registry and a bench's injected registry is held to the same
+    rule as the shipped one.
+    """
+
+    def __init__(self, inner=None, specs=None):
+        self.inner = inner if inner is not None else OpenPolicy()
+        self.specs = specs or {}
+
+    def allowed(self, user, req):
+        ok, note = self.inner.allowed(user, req)
+        if not ok:
+            return False, note
+        tool = req.get("tool")
+        spec = req.get("spec")
+        if spec is None:
+            spec = self.specs.get(tool)
+        need = required_privilege(req)
+        if need in declared_privileges(spec):
+            return True, None
+        return False, ("the tool %s does not declare the %s capability"
+                       % (tool, need))
+
+    def visible(self, user, tool, records):
+        return self.inner.visible(user, tool, records)
+
+
+def manifest(specs):
+    """Every tool's declared capabilities, in a shape a person can read.
+
+    'declared' tells an entry apart from one that only inherited the
+    built-in default, which is the difference between a promise the tool
+    author made and one this module assumed.
+    """
+    out = []
+    for name in sorted(specs or {}):
+        spec = specs[name]
+        cap = spec.get("capability") or {}
+        out.append({"tool": name,
+                    "privileges": list(declared_privileges(spec)),
+                    "declared": isinstance(cap.get("privileges"), list),
+                    "actions": list(spec.get("actions") or []),
+                    "level": cap.get("level"),
+                    "locked": bool(spec.get("locked"))})
+    return out
+
+
+def capability_policy():
+    """Factory for REBAR_POLICY=rebartools.rebar_access:capability_policy."""
+    return CapabilityPolicy()
+
+
 class SafePolicy(AccessPolicy):
     """Fail-closed wrapper around whatever the harness plugs in. Any
     exception, None, or malformed return value denies; every denial is

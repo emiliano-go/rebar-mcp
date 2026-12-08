@@ -78,6 +78,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -154,6 +159,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -235,6 +245,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -280,6 +295,10 @@
      "create",
      "edit",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
     ]
    }
   },
@@ -340,6 +359,10 @@
      "create",
      "edit",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
     ]
    }
   },
@@ -392,6 +415,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -454,6 +482,10 @@
      "create",
      "edit",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
     ]
    }
   },
@@ -512,6 +544,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -583,6 +620,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -648,6 +690,10 @@
      "create",
      "edit",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
     ]
    }
   },
@@ -700,6 +746,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -760,6 +811,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -817,6 +873,10 @@
      "create",
      "edit",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
     ]
    }
   },
@@ -877,6 +937,10 @@
      "create",
      "edit",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
     ]
    }
   },
@@ -985,6 +1049,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   },
@@ -1048,6 +1117,11 @@
      "edit",
      "delete",
      "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
     ]
    }
   }

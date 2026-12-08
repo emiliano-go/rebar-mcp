@@ -1113,6 +1113,10 @@ class ToolCtl:
                                       "register_tool", "unregister_tool",
                                       "ingest", "forget")}
         req.update(ctx)
+        # the tool's own declaration travels with the request, so a policy
+        # can hold it to what it promised without reaching into the ifc
+        if tool in self.tools:
+            req["spec"] = self.tools[tool]
         ok, note = self.policy.allowed(self.user, req)
         if not ok:
             raise rebar_access.AccessDenied(tool, action, note)
@@ -1125,6 +1129,15 @@ class ToolCtl:
         a filtered read-modify-write."""
         return self.policy.visible(self.user, tool, self._load(tool))
 
+    def capabilities(self):
+        """What every installed tool declares it may do, for inspection.
+
+        This is the manifest the access policy enforces, read from the same
+        specs the engine dispatches on, so the list a person sees cannot
+        drift from the list that is checked.
+        """
+        return rebar_access.manifest(self.tools)
+
     # ---------- archive helpers ----------
     def _path(self, tool, kind="archive"):
         t = self.tools[tool]
@@ -1133,8 +1146,19 @@ class ToolCtl:
         return os.path.join(self.data, "journal_%s.jsonl" % tool)
 
     def _load(self, tool):
-        with open(self._path(tool)) as fh:
-            records = json.load(fh)
+        """The tool's rows off disk, or none when no archive exists yet.
+
+        A person who has never written to a tool has no file for it, and that
+        is the ordinary state rather than an error: the read used to raise, so
+        a query against a tool whose archive had been removed crashed the turn
+        instead of answering "nothing on record", and the mirror fallback that
+        exists exactly for a missing local record could never run.
+        """
+        try:
+            with open(self._path(tool)) as fh:
+                records = json.load(fh)
+        except FileNotFoundError:
+            return []
         # an id is derived rather than assumed: every edit, delete and
         # ambiguity question names a record by it, and one hand edited row
         # without one used to turn that question into a KeyError
@@ -3522,23 +3546,47 @@ class ToolCtl:
                 "records": hits, "source": "fact-rescue"}
 
     def _totem_fallback(self, tool, text):
-        """Query fallback: the local record is gone but Totem remembers."""
+        """Query fallback: the local record is gone but Totem remembers.
+
+        The mirror is a memory, not a search engine, so a hit only answers when
+        it is about the subject that was asked about. Free-text recall used to
+        hand back whatever ranked highest, so "what is my allergies" answered
+        with the wifi, and the only thing that stopped that wrong value being
+        read out loud was verification refusing a row it could not find. A
+        topic the question never names is not an answer to the question, and it
+        is dropped here rather than downstream.
+        """
         if not self.tools[tool].get("totem_mirror"):
             return None
         c = self._totem()
         if c is None:
             return None
+        asked = (text or "").lower()
         try:
             hits = c.memory_search(
                 text, tags=["rebar", "fact", "user:" + self.user],
-                limit=5, require_all_tags=True)
+                limit=10, require_all_tags=True)
         except Exception as e:
             sys.stderr.write("rebar totem fallback search failed: %s\n" % e)
             return None
         if not hits:
             return None
-        out = []
+        # one value per topic, newest first: the mirror keeps every version it
+        # was ever told, and reading them all out repeats a correction's past as
+        # if it were three facts that all still hold
+        newest = {}
         for h in hits:
+            meta = h.get("metadata", {}) or {}
+            topic = str(meta.get("topic") or h.get("title") or "").strip()
+            if not topic or topic.lower() not in asked:
+                continue
+            at = str(h.get("updatedAt") or h.get("createdAt") or "")
+            key = topic.lower()
+            if key not in newest or at > newest[key][0]:
+                newest[key] = (at, h)
+        out = []
+        for _at, h in sorted(newest.values(),
+                             key=lambda pair: pair[0], reverse=True):
             meta = h.get("metadata", {}) or {}
             value = meta.get("value")
             if value is None:
@@ -3549,6 +3597,8 @@ class ToolCtl:
                         "title": meta.get("topic", h.get("title", "")),
                         "value": value,
                         "source": "totem"})
+        if not out:
+            return None
         return {"status": "done", "tool": tool, "action": "query",
                 "records": out, "source": "totem"}
 
@@ -5712,6 +5762,40 @@ class ToolCtl:
                 "note": ("I will not answer that: %s. Ask me again, or tell me "
                          "once more so I can store it." % why)}
 
+    def _verify_mirror(self, result, answered):
+        """Re-read a mirror answer from the mirror.
+
+        A record that came from Totem cannot be checked against the archive,
+        which never held it: the archive is the wrong witness, and using it
+        refused every mirror answer, turning a remembered fact into "I won't
+        answer that". The witness for a mirror claim is the mirror, so each
+        memory is read back and its value compared, and a memory the mirror no
+        longer holds, or now holds differently, is refused rather than repeated.
+        """
+        c = self._totem()
+        if c is None:
+            return self._refuse_unverifiable(
+                result, "the mirror is not reachable now")
+        for rec in answered:
+            mid = str(rec.get("id", "")).split("totem:", 1)[-1]
+            topic = str(rec.get("title") or "")
+            try:
+                hits = c.memory_search(
+                    topic, tags=["rebar", "fact", "user:" + self.user],
+                    limit=10, require_all_tags=True)
+            except Exception:
+                return self._refuse_unverifiable(
+                    result, "the mirror could not be read back")
+            same = [h for h in hits if str(h.get("id")) == mid]
+            if not same:
+                return self._refuse_unverifiable(
+                    result, "the mirror no longer holds that memory")
+            meta = same[0].get("metadata") or {}
+            if str(meta.get("value")) != str(rec.get("value")):
+                return self._refuse_unverifiable(
+                    result, "the mirror holds a different value now")
+        return result
+
     def _verify(self, result):
         """Re-derive the answer from the store before it is allowed out.
 
@@ -5739,6 +5823,9 @@ class ToolCtl:
             return result
         if not answered or tool not in self.tools:
             return result
+        if all(isinstance(r, dict) and r.get("source") == "totem"
+               for r in answered):
+            return self._verify_mirror(result, answered)
         try:
             fresh = {str(r.get("id")): r for r in self._read(tool)}
         except (OSError, ValueError):
@@ -5796,6 +5883,16 @@ class ToolCtl:
         cites = []
         for rec in recs[:6]:
             if not isinstance(rec, dict):
+                continue
+            if rec.get("source") == "totem":
+                # a mirror record is cited by the memory it came from: the
+                # archive never held it, so a digest over it would be a
+                # citation nobody can reproduce from the file
+                cites.append({"source": "totem",
+                              "memory": str(rec.get("id", "")).split(
+                                  "totem:", 1)[-1],
+                              "title": rec.get("title"),
+                              "value": rec.get("value")})
                 continue
             cite = {"tool": tool, "archive": archive, "id": rec.get("id"),
                     "title": rec.get("title") or rec.get("item"),
