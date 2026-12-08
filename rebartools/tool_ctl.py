@@ -2141,6 +2141,113 @@ class ToolCtl:
         return {"org": self._org_name(), "root": self._org_dir(),
                 "count": len(ents), "words": dict(sorted(ents.items()))}
 
+    # ---------- the moment check: did a candidate win where you reacted -------
+    # Songe's gate asks its own model to judge, because a proxy has no outcome
+    # to read. This engine does: the journal row already records whether the
+    # proposal was accepted or refused. So the judge here is the record, and
+    # the comparison is between two decisions of the same engine rather than
+    # between two pieces of prose.
+    CHECK_MIN_MOMENTS = 5
+    CHECK_MAX_MOMENTS = 24
+    CHECK_PER_TEXT = 3
+
+    @staticmethod
+    def decision_key(r):
+        """A comparable fingerprint of one turn's decision, or None.
+
+        Deliberately coarse: the tool, the action and the stated fields. That
+        is what "same decision" means to a person reading the journal, and it
+        survives the wording differences that a decoder retrain introduces.
+        """
+        if not isinstance(r, dict):
+            return None
+        if r.get("status") == "abstain":
+            return ("abstain", r.get("reason"))
+        rec = r.get("record") or r.get("changes") or {}
+        fields = tuple(sorted((str(k), str(v)) for k, v in rec.items()
+                              if not str(k).startswith("_")
+                              and str(k) not in ("id", "ts", "created")))
+        return (r.get("tool"), r.get("action"), fields)
+
+    def moment_set(self, rows=None, journal=None, limit=None, per_text=None):
+        """Held out moments: journal rows that carry a hard outcome.
+
+        A moment is one request the organ reacted to, together with the
+        proposal that was recorded beside it. Only rows with both are
+        measurable, because the check compares the two decisions. The set is
+        ordered by time and capped per request and in total, so two people
+        running the check over the same journal score the same moments in the
+        same order, which is the property that makes a gate a gate.
+        """
+        lim = self.CHECK_MAX_MOMENTS if limit is None else int(limit)
+        pt = self.CHECK_PER_TEXT if per_text is None else int(per_text)
+        if rows is None:
+            rows = capture.read(journal or None)
+        usable = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            text = str(r.get("text") or "").strip()
+            prop = str(r.get("proposal") or "").strip()
+            if not text or not prop:
+                continue
+            if r.get("verdict") not in ("accepted", "rejected",
+                                       "copy_rejected"):
+                continue
+            usable.append({"ts": float(r.get("ts") or 0), "text": text,
+                           "proposal": prop, "verdict": r.get("verdict"),
+                           "reason": r.get("reason")})
+        usable.sort(key=lambda m: (m["ts"], m["text"]))
+        seen, out = {}, []
+        for m in usable:
+            key = " ".join(m["text"].lower().split())
+            if seen.get(key, 0) >= pt:
+                continue
+            seen[key] = seen.get(key, 0) + 1
+            out.append(m)
+            if len(out) >= lim:
+                break
+        return out
+
+    def moment_score(self, moments, replay):
+        """Wins and losses for a candidate, judged by the record.
+
+        `replay(text)` returns a decision key. For every moment the candidate
+        is run on the raw request and the recorded proposal is run the same
+        way. Landing on the recorded proposal is a win where the record says
+        that landing was right, and a loss where the record says it was wrong
+        and the candidate repeats it. Nothing is invented; a row the engine
+        cannot measure is counted as skipped rather than guessed at.
+
+        Refuses under CHECK_MIN_MOMENTS because a gate that decides on three
+        moments is not a gate, and Songe reaches the same floor from the other
+        direction.
+        """
+        wins = losses = skipped = 0
+        detail = []
+        for m in moments:
+            want = replay(m["proposal"])
+            got = replay(m["text"])
+            if want is None or got is None:
+                skipped += 1
+                continue
+            agreed = (got == want)
+            right = (m.get("verdict") == "accepted")
+            if agreed == right:
+                wins += 1
+            else:
+                losses += 1
+                detail.append({"text": m.get("text"),
+                               "verdict": m.get("verdict"),
+                               "expected": want, "got": got})
+        measured = wins + losses
+        refused = measured < self.CHECK_MIN_MOMENTS
+        return {"wins": wins, "losses": losses, "measured": measured,
+                "skipped": skipped,
+                "decision": ("refuse" if refused else
+                             ("serve" if wins > losses else "hold")),
+                "detail": detail[:20]}
+
     @staticmethod
     def _edit_le(a, b, k):
         """True when damerau(a, b) <= k (band early-exit). A transposition
