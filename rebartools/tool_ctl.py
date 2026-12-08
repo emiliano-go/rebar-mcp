@@ -7748,6 +7748,10 @@ class ToolCtl:
             if money_f:
                 out["sum"] = round(sum(float(r.get(money_f, 0))
                                       for r in cands), 2)
+                # the figure names the field it summed: a total that does not
+                # say which column it came from cannot be checked by anyone
+                # else, and a check is the only thing that makes it evidence
+                out["sumField"] = money_f
             # count and sum both stay on the result because both are true of
             # the rows; the plan names the one the question asked for, so the
             # answer speaks that one instead of the tool's favourite.
@@ -7769,6 +7773,7 @@ class ToolCtl:
                     pick = (min if plan["kind"] == "min" else max)(
                         rows, key=lambda r: float(r.get(money_f) or 0))
                     out["extreme"] = {"kind": plan["kind"],
+                                      "field": money_f,
                                       "value": float(pick.get(money_f) or 0),
                                       "record": pick}
             return out
