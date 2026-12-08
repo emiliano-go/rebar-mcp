@@ -52,6 +52,10 @@ gate("the correction re-answers the question from the tool it named",
 gate("it changes no stored record: a correction of intent writes no row",
      ctl._read("expenses") == [] and len(ctl._read("facts")) == 1,
      (ctl._read("expenses"), len(ctl._read("facts"))))
+gate("a subject no row holds is refused, not totalled, when the tool is forced",
+     cor.get("status") == "abstain" and cor.get("reason") == "no_record"
+     and cor.get("sum") is None and "milk" in (cor.get("advice") or ""),
+     (cor.get("status"), cor.get("reason"), cor.get("sum")))
 
 # the same question, asked again: the lesson holds
 again = ctl.handle(asked)

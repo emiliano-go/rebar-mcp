@@ -224,6 +224,102 @@ def qualifier_word(text):
     return None
 
 
+# Words that shape a question rather than name the thing it is about. A
+# question that narrows to nothing is answered over the whole archive, which is
+# right only when the whole archive is what it asked for.
+FUNCTION_WORDS = set("""
+a an the this that these those my our your his her its their
+i me we us you he she it they them
+is are was were be been being am do does did done doing have has had
+of in on at for about from with by to into over under between
+and or but not no yes so if then than as just only also too very
+how what which when where who whom whose why there here
+much many more most less least few several some any all both each
+again still ever never already yet now today
+get got give given take taken took make made put set
+buy bought sell sold eat ate drink drank
+use used spend spent spending pay paid cost costs
+expense expenses record records entry entries log logs list lists
+thing things item items amount amounts money price prices
+left remaining total count number times time
+last next previous past first biggest largest highest lowest
+cheapest priciest smallest maximum minimum
+""".split())
+
+# every word that shapes a question rather than naming its subject, so a slip
+# in one of them is still that word and not a new subject
+SHAPING_WORDS = SHAPE_WORDS | DATE_WORDS | FUNCTION_WORDS
+
+
+def _slip(a, b):
+    """Whether two words are one or two typos apart, which a reader tolerates.
+
+    "meetinggs" is meetings, and a question is not about an unknown thing
+    because of a doubled letter.
+    """
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 2:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= (1 if len(b) < 6 else 2)
+
+
+def _vocabulary(spec):
+    """Every word a tool says it knows: its name, nouns and keywords."""
+    words = set()
+    name = str((spec or {}).get("name") or "").lower()
+    if name:
+        words.add(name)
+        words.add(name[:-1] if name.endswith("s") else name + "s")
+
+    def walk(node):
+        if isinstance(node, str):
+            words.add(node.lower())
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                words.add(str(k).lower())
+                walk(v)
+        elif isinstance(node, (list, tuple, set)):
+            for v in node:
+                walk(v)
+
+    for key in ("nouns", "keywords", "strong_keywords"):
+        walk((spec or {}).get(key))
+    return words
+
+
+def subject_word(text, known):
+    """The thing a question is about, when it names one this tool has not seen.
+
+    "how much milk do i have" is about milk and has no preposition to say so.
+    Nothing extracts, so the query resolves to the whole archive and the total
+    of everything is spoken as the answer about milk: real rows, right
+    arithmetic, a reply to a different question.
+
+    The word cannot be a field value or a registered noun, because either would
+    already have narrowed the query. So a word surviving here is a name this
+    tool has never heard, and the words that shape a question rather than name a
+    subject are not returned. A word one slip away from something the tool
+    knows is that word: a doubled letter is a typo, not a new subject.
+    """
+    for tok in re.findall(r"[a-z][a-z']{2,29}", (text or "").lower()):
+        if tok in SHAPING_WORDS:
+            continue
+        if any(_slip(tok, k) for k in SHAPING_WORDS):
+            continue
+        if any(_slip(tok, k) for k in known):
+            continue
+        return tok
+    return None
+
+
 def field_named(spec, word):
     """The declared field a question named, or None. Plurals are accepted."""
     fields = spec.get("fields") or {}
@@ -6128,9 +6224,9 @@ class ToolCtl:
         ask = (getattr(self, "_last_question", None) or "").strip()
         if not ask:
             return {"status": "abstain", "reason": "no_tool",
-                    "note": ("a correction needs the question it corrects - "
-                             "ask something first, then say which tool it "
-                             "belonged to")}
+                    "advice": ("a correction needs the question it corrects - "
+                               "ask something first, then say which tool it "
+                               "belonged to")}
         was = getattr(self, "_last_tool", None)
         rec = {"kind": "intent", "phrase": ask, "tool": named, "was": was,
                "created": _now_iso(), "source": "owner"}
@@ -8102,7 +8198,8 @@ class ToolCtl:
             # records it becomes the filter; when it matches none there is no
             # number to give and saying so is the only answer that is not about
             # something else.
-            word = qualifier_word(text)
+            word = (qualifier_word(text)
+                    or subject_word(text, _vocabulary(t)))
             if word:
                 narrowed = [r for r in cands
                             if word in str(r.get("item",
@@ -8110,10 +8207,11 @@ class ToolCtl:
                 if not narrowed:
                     return {"status": "abstain", "reason": "no_record",
                             "tool": tool,
-                            "note": ("nothing here is about %s, so there is no "
-                                     "such figure to give. Ask for the total on "
-                                     "its own and I will give you the %d "
-                                     "record(s) held." % (word, len(cands)))}
+                            "advice": ("nothing here is about %s, so there is "
+                                       "no such figure to give. Ask for the "
+                                       "total on its own and I will give you "
+                                       "the %d record(s) held."
+                                       % (word, len(cands)))}
                 cands = narrowed
                 mode = "act"
                 fields["_narrowed_to"] = word
