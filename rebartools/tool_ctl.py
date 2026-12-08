@@ -3326,8 +3326,25 @@ class ToolCtl:
         except Exception as e:
             sys.stderr.write("rebar plan save failed: %s\n" % e)
 
+    # how a stored step status reads in prose
+    _PLAN_WORD = {"pending": "waiting",
+                  "repair": "needs a clearer ask",
+                  "confirm": "waiting for your confirm",
+                  "done": "done",
+                  "skipped": "skipped",
+                  "paused": "paused"}
+
     def _plan_summary(self):
-        return ["%d. [%s] %s" % (i + 1, s["status"], s["text"])
+        """The plan as a person reads it.
+
+        The status used to be printed as its raw token, so an answer came out
+        as "1. [repair] how much did i spend on lunch" - the engine's own
+        vocabulary in the reader's face. The token is still what the plan
+        stores, so only the rendering changes; a status with no plain word
+        keeps its token rather than inventing one.
+        """
+        return ["%d. %s - %s" % (i + 1, s["text"],
+                                 self._PLAN_WORD.get(s["status"], s["status"]))
                 for i, s in enumerate(self.plan["steps"])]
 
     def _plan_turn(self, text, low):
