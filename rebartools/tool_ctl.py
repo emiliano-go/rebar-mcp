@@ -2587,7 +2587,8 @@ class ToolCtl:
         """
         if not re.search(r"\b(?:my|our)\b", low):
             return ""
-        m = re.search(r"\b(?:my|our)\s+(.+?)\s*(?:[?.!]|$)", low)
+        m = re.search(r"\b(?:my|our)\s+(.+?)\s*(?:\b(?:to|as|into|is|was)\b"
+                      r"|[?.!]|$)", low)
         if not m:
             return ""
         topic = set(re.findall(r"[a-z0-9]+", m.group(1)))
@@ -3123,6 +3124,10 @@ class ToolCtl:
             folded = self._fold_set(tool, records, rec, name_field)
             if folded is not None:
                 return folded
+        # the moment a record became true is part of the record: without it a
+        # correction cannot say when the old value stopped applying, and the
+        # store could not answer "what was it before"
+        rec.setdefault("valid_from", _now_iso())
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)
         self._remember(tool, rec)
@@ -3157,7 +3162,23 @@ class ToolCtl:
         for r in records:
             if r["id"] == rec["id"]:
                 before = dict(r)
-                r.update(changes)
+                now = _now_iso()
+                # A correction does not destroy what it corrects. Every field
+                # whose value actually changes moves its old value into `was`
+                # with the window it was true for, so the store can answer what
+                # it used to be and that answer carries its own dates. A field
+                # set to the value it already holds is not a change and leaves
+                # no row, so saying the same thing twice does not grow history.
+                moved = {k: r.get(k) for k, v in changes.items()
+                         if k not in ("was", "valid_from") and r.get(k) != v}
+                if moved:
+                    was = list(r.get("was") or [])
+                    was.append({"at": now, "valid_from": r.get("valid_from"),
+                                "changed": moved})
+                    r["was"] = was
+                    r["valid_from"] = now
+                r.update({k: v for k, v in changes.items()
+                          if k not in ("was", "valid_from")})
                 self._save(tool, records)
                 self._journal(tool, "edit", before, r)
                 self._remember(tool, r)

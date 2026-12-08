@@ -1033,5 +1033,39 @@
   "much appreciated": "Anytime. Next search?",
   "bye": "Goodbye. Everything stays local.",
   "goodbye": "Goodbye. Everything stays local."
+ },
+ "memory": {
+  "factual": {
+   "store": "facts.json",
+   "status": "present",
+   "validity": "valid_from plus per-field was",
+   "retrieval": "exact title, then fuzzy"
+  },
+  "episodic": {
+   "store": [
+    "meetings.json",
+    "travel.json",
+    "expenses.json"
+   ],
+   "status": "partial",
+   "validity": "event time only, no correction history",
+   "retrieval": "date window"
+  },
+  "procedural": {
+   "store": null,
+   "status": "absent",
+   "validity": "none",
+   "retrieval": "none"
+  },
+  "documentary": {
+   "store": "docs.txt",
+   "status": "present",
+   "validity": "ingest time",
+   "retrieval": "passage search"
+  },
+  "separation": {
+   "engineering_memory": ".totem/totem.db",
+   "personal_root": "REBAR_TOOL_DATA"
+  }
  }
 }
