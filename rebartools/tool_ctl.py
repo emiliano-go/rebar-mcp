@@ -52,6 +52,7 @@ ENGINE BEHAVIOUR EVERY TOOL INHERITS
 ADDING A TOOL = one registry entry + one archive file. Zero engine changes.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -142,6 +143,10 @@ from .paths import BUNDLED  # noqa: E402
 # BUNDLED so they keep working when the live path is redirected underneath.
 REG = os.environ.get("REBAR_REGISTRY_FILE") or BUNDLED
 DATA = os.environ.get("REBAR_TOOL_DATA") or os.path.join(HERE, "tool_data")
+# Per-thread re-entrancy counter for the cross-process turn lock (see
+# ToolCtl._turn_lock): the lock is only taken at depth zero, so a turn that
+# calls back into the engine cannot deadlock against itself.
+_TURN_STATE = threading.local()
 
 BASE_DATE = "2026-12-07"  # a Monday; all relative dates resolve against this
 WEEK = {"monday": "2026-12-07", "tuesday": "2026-12-08",
@@ -1077,8 +1082,65 @@ class ToolCtl:
         return records
 
     def _save(self, tool, records):
-        with open(self._path(tool), "w") as fh:
+        """Write the archive so a reader never sees a half-written file.
+
+        The old plain `open(path, "w")` truncated in place, so a kill -9 or a
+        power cut between the truncate and the last brace left an unparseable
+        archive - the one failure that loses everything at once. Write to a
+        sibling temp file, flush it to disk, then rename over the target: on
+        POSIX the rename is atomic, so the file is either the old one or the
+        new one and never in between.
+        """
+        path = self._path(tool)
+        tmp = "%s.tmp.%d" % (path, os.getpid())
+        with open(tmp, "w") as fh:
             json.dump(records, fh, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    @contextlib.contextmanager
+    def _turn_lock(self):
+        """One turn at a time, across threads AND across processes.
+
+        `self._lock` already serializes turns inside this process, but the
+        tick timer (jobs_tick.py) and any script are separate processes
+        doing the same load-mutate-save, and an interleaved read-modify-write
+        silently drops a record. An advisory lock on the user's directory
+        closes that. Re-entrant per thread: a turn that calls back into the
+        engine must not try to take the same file lock twice, which would
+        deadlock against itself.
+        """
+        depth = getattr(_TURN_STATE, "depth", 0)
+        if depth:
+            _TURN_STATE.depth = depth + 1
+            try:
+                yield
+            finally:
+                _TURN_STATE.depth -= 1
+            return
+        fh = open(os.path.join(self.data, ".turn.lock"), "a+")
+        locked = False
+        try:
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked = True
+            except Exception:
+                # no fcntl (not POSIX): the in-process lock still holds, so
+                # degrade rather than refuse to serve
+                pass
+            _TURN_STATE.depth = 1
+            yield
+        finally:
+            _TURN_STATE.depth = 0
+            if locked:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except Exception:
+                    pass
+            fh.close()
 
     def _journal(self, tool, action, before, after):
         with open(self._path(tool, "journal"), "a") as fh:
@@ -4253,10 +4315,17 @@ class ToolCtl:
         return fp
 
     def run_due_jobs(self, now=None):
-        """Execute due standing jobs once. Called by the rebar_api tick
-        thread, jobs_tick.py (systemd timer) or tests with an injected
-        now. Deterministic, budgeted, journaled; returns one record per
-        attempted run."""
+        """Execute due standing jobs once, under the turn lock.
+
+        The tick runs in its own thread here and, through jobs_tick.py, in
+        its own process, both mutating the same archives as a chat turn;
+        without this lock a tick and a turn interleave a read-modify-write
+        and one of them vanishes. Deterministic, budgeted, journaled; one
+        record per attempted run."""
+        with self._lock, self._turn_lock():
+            return self._run_due_jobs(now)
+
+    def _run_due_jobs(self, now=None):
         from datetime import datetime
         now = now or datetime.now()
         out = []
@@ -4476,7 +4545,7 @@ class ToolCtl:
         return None
 
     def handle(self, text, files=None, on_event=None):
-        with self._lock:
+        with self._lock, self._turn_lock():
             self._on_event = on_event
             try:
                 # received uploads (harness-staged read-only copies) are
