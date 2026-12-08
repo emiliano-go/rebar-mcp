@@ -2994,9 +2994,13 @@ class ToolCtl:
     def _docs_modules(self):
         # lazy import: numpy/sklearn only load once an archive is actually used,
         # so the stdlib-only suites and a bare ToolCtl stay import-hermetic
+        # the network and its ingestion live in model/ in the engine repo,
+        # and at the repo root in older checkouts: search both
+        roots = [PARENT, os.path.join(PARENT, "model")]
         try:
-            if PARENT not in sys.path:
-                sys.path.insert(0, PARENT)
+            for _root in roots:
+                if _root not in sys.path:
+                    sys.path.insert(0, _root)
             try:
                 import ingest
             except ImportError:
@@ -3010,7 +3014,7 @@ class ToolCtl:
                 # model, and "no readable files" would blame the user's folder
                 raise RuntimeError(
                     "the docs layer is not importable from %s - this build "
-                    "carries records only" % PARENT)
+                    "carries records only" % " or ".join(roots))
             return ingest, consumer_extract
         except Exception as e:
             raise RuntimeError(
