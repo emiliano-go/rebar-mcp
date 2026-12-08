@@ -2530,9 +2530,47 @@ class ToolCtl:
         return " ".join((text or "").lower().split())
 
     def learned_repairs(self):
-        """What this install answers without asking the model a second time."""
-        return [dict(entry, phrase=key)
-                for key, entry in sorted(self._repairs_get().items())]
+        """What this install answers without asking the model a second time.
+
+        Most answered first, because the useful question about a lesson is not
+        whether it was learned but whether it has earned its place: a phrasing
+        that has answered forty times and one that answered once are both
+        lessons, and only one of them is worth the room it takes.
+        """
+        rows = [dict(entry, phrase=key)
+                for key, entry in self._repairs_get().items()]
+        rows.sort(key=lambda r: (-int(r.get("used") or 0),
+                                 r.get("created") or "", r["phrase"]))
+        return rows
+
+    def forget_learning(self, phrase=None):
+        """Forget one lesson, or all of them when no phrase is named.
+
+        Returns how many were actually removed, so a caller can tell a forget
+        that forgot nothing from one that did. This is the owner's half of the
+        loop: a lesson is the install's guess about what a phrasing meant, made
+        by a model and accepted by a gate, and the person who typed it may
+        simply disagree.
+        """
+        if phrase is None:
+            n = len(self._repairs_get())
+            if n:
+                self._repairs_cache = {}
+                self._save_repairs()
+            return n
+        return 1 if self._forget_repair(phrase) else 0
+
+    def _touch_repair(self, text):
+        """Count one answer a lesson gave, so the loop can be read later."""
+        rows = self._repairs_get()
+        entry = rows.get(self._repair_key(text))
+        if entry is None:
+            return None
+        entry["used"] = int(entry.get("used") or 0) + 1
+        entry["last"] = _now_iso()
+        self._repairs_cache = rows
+        self._save_repairs()
+        return entry
 
     def _learned_repair(self, text):
         """What these exact words meant the last time the gates accepted a repair."""
@@ -2559,13 +2597,14 @@ class ToolCtl:
             return None
         rows = self._repairs_get()
         rows[key] = {"repair": repair, "tool": tool, "source": "decoder",
-                     "created": _now_iso()}
+                     "created": _now_iso(), "used": 0, "last": None}
         if len(rows) > self.REPAIR_LIMIT:
             # a store that keeps every typo forever is a curation problem
-            # wearing a learning problem's clothes. The oldest go first,
-            # because a phrasing nobody has reached for in that long has stopped
-            # being one this person reaches for.
-            old = sorted(rows, key=lambda k: rows[k].get("created") or "")
+            # wearing a learning problem's clothes. The least used go first and
+            # age only breaks ties, because a phrasing this person retypes is
+            # the evidence that it is still theirs to need.
+            old = sorted(rows, key=lambda k: (int(rows[k].get("used") or 0),
+                                              rows[k].get("created") or ""))
             for k in old[:len(rows) - self.REPAIR_LIMIT]:
                 rows.pop(k, None)
         self._repairs_cache = rows
@@ -2603,6 +2642,7 @@ class ToolCtl:
             return None
         r2["proposed_by"] = "learned repair"
         r2["original"] = text
+        self._touch_repair(text)
         return r2
 
     def _capture_event(self, text, reason, verdict, proposal=None,
