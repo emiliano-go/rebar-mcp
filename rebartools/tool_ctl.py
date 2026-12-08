@@ -63,12 +63,82 @@ from . import rebar_access
 from . import rebar_window
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+class _Absent(object):
+    """Stand-in for an organ this build does not carry.
+
+    Every attribute exists so no code path raises an AttributeError, every call
+    answers with itself, and the object is falsy so an `if` on it simply does
+    not run. That is what makes the record engine usable without the pipeline
+    that used to be wired into it - the pipeline's branches go quiet instead of
+    taking the whole engine down with an ImportError.
+    """
+
+    def __getattr__(self, name):
+        return self
+
+    def __call__(self, *a, **k):
+        return self
+
+    def __bool__(self):
+        return False
+
+    def __iter__(self):
+        return iter(())
+
+    def __getitem__(self, k):
+        return self
+
+    def search(self, *a, **k):
+        return None
+
+    def match(self, *a, **k):
+        return None
+
+    def group(self, *a, **k):
+        return None
+
+    def __str__(self):
+        return ""
+
+
+_ABSENT = _Absent()
+
+def _organ_path():
+    """Where the organ's own modules live, when one is installed beside us.
+
+    This engine is standalone: records, routing, typed extraction, archives.
+    The plan compiler, the document organs, the web fetcher and the intent
+    decoder belong to the organ that routes to the tools, not to the tools. When
+    that organ is present its directory joins the path, so those lazy imports
+    resolve exactly as they did before the move; when it is not, the branches
+    that need them go quiet instead of taking the engine down.
+    """
+    env = os.environ.get("REBAR_ORGAN_DIR")
+    if env and os.path.isdir(env):
+        return env
+    td = os.environ.get("REBAR_TOOL_DATA")
+    if td:
+        cand = os.path.dirname(os.path.abspath(td))
+        if os.path.isdir(cand):
+            return cand
+    # an organ that is running us will have its own API module on the path
+    # already - that directory is the organ, whatever our own location is
+    for entry in sys.path:
+        if entry and os.path.isfile(os.path.join(entry, "rebar_api.py")):
+            return entry
+    return None
+
+
+_ORGAN = _organ_path()
+if _ORGAN and _ORGAN not in sys.path:
+    sys.path.insert(0, _ORGAN)
+
 REG = os.path.join(HERE, "tools_registry.json")
 # tests, benches and isolated deployments point the engine at another
 # registry with REBAR_REGISTRY_FILE; production leaves the default and
 # every mutation (register/unregister) lands in the shared file
 REG = os.environ.get("REBAR_REGISTRY_FILE") or REG
-DATA = os.path.join(HERE, "tool_data")
+DATA = os.environ.get("REBAR_TOOL_DATA") or os.path.join(HERE, "tool_data")
 
 BASE_DATE = "2026-12-07"  # a Monday; all relative dates resolve against this
 WEEK = {"monday": "2026-12-07", "tuesday": "2026-12-08",
@@ -152,7 +222,9 @@ WHAT_IS_RE = re.compile(r"\bwhat(?:'s| is| are| was| were)\b", re.I)
 # numpy+sklearn, so both imports are lazy: without an ingested archive the engine
 # stays stdlib-only and every existing suite runs unchanged. The chat surface
 # carries no cwd, so paths must be absolute or ~-relative.
-PARENT = os.path.dirname(HERE)
+# the organ's own repository root: ingest, the docs organs and the code
+# organs live there, not here
+PARENT = os.path.dirname(_ORGAN) if _ORGAN else os.path.dirname(HERE)
 DOCS_MAX_FILES = 8000
 DOCS_MAX_BYTES = 200 * 1024 * 1024
 DOCS_DOC_EXT = {".md", ".txt", ".rst", ".csv", ".json"}
@@ -1709,7 +1781,10 @@ class ToolCtl:
         if os.environ.get("REBAR_TOTEM") != "1":
             return None
         try:
-            import totem_client
+            try:
+                import totem_client
+            except ImportError:
+                totem_client = _ABSENT
             return totem_client.shared_client()
         except Exception:
             return None
@@ -2395,8 +2470,20 @@ class ToolCtl:
         try:
             if PARENT not in sys.path:
                 sys.path.insert(0, PARENT)
-            import ingest
-            import consumer_extract
+            try:
+                import ingest
+            except ImportError:
+                ingest = _ABSENT
+            try:
+                import consumer_extract
+            except ImportError:
+                consumer_extract = _ABSENT
+            if ingest is _ABSENT:
+                # say what is actually wrong: a bare tool server has no docs
+                # organ, and "no readable files" would blame the user's folder
+                raise RuntimeError(
+                    "the docs organ is not importable from %s - this build "
+                    "carries records only" % PARENT)
             return ingest, consumer_extract
         except Exception as e:
             raise RuntimeError(
@@ -2715,7 +2802,10 @@ class ToolCtl:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "web", "action": "query", "note": note}
         try:
-            import web_fetch
+            try:
+                import web_fetch
+            except ImportError:
+                web_fetch = _ABSENT
             res = web_fetch.condense(q)
             st, value, src = res[0], res[1], res[2]
             hits = res[3] if len(res) > 3 else []
@@ -2908,7 +2998,10 @@ class ToolCtl:
         if (os.environ.get("REBAR_PAIRS") == "1" and len(lines) < 3
                 and value):
             try:
-                import pair_scorer
+                try:
+                    import pair_scorer
+                except ImportError:
+                    pair_scorer = _ABSENT
                 if pair_scorer.available():
                     # the scorer's doc side is the answer's definitional
                     # first sentence - the battery's span shape - not the
@@ -3871,7 +3964,10 @@ class ToolCtl:
             # gate bought zero violations and cost 5 real args.)
             return fields
         try:
-            import slot_extractor
+            try:
+                import slot_extractor
+            except ImportError:
+                slot_extractor = _ABSENT
             if not slot_extractor.available():
                 return fields
             spans = slot_extractor.decode(text)
@@ -3982,7 +4078,10 @@ class ToolCtl:
                 {"step": "intent decoder", "verdict": "disabled"}]
             return r
         try:
-            import intent_decoder
+            try:
+                import intent_decoder
+            except ImportError:
+                intent_decoder = _ABSENT
             if not intent_decoder.available():
                 r["fallback_trace"] = trace + [
                     {"step": "intent decoder",
@@ -4268,7 +4367,10 @@ class ToolCtl:
         #     plan whose body mentions 'scaffold ...' is not captured by
         #     the single-phrase organs; requires the 'end' line so plain
         #     sentences never land here.
-        import rebar_plan
+        try:
+            import rebar_plan
+        except ImportError:
+            rebar_plan = _ABSENT
         if rebar_plan.is_plan(text):
             if self.docs is None:
                 self._docs_reload()
@@ -4343,8 +4445,14 @@ class ToolCtl:
         #     substituted; nothing is freely generated. Needs an archive
         #     (the template lives in it) and validates that the result
         #     still parses before emitting anything.
-        import skeleton
-        import rebar_code
+        try:
+            import skeleton
+        except ImportError:
+            skeleton = _ABSENT
+        try:
+            import rebar_code
+        except ImportError:
+            rebar_code = _ABSENT
         if skeleton.GEN_RE.search(text) or skeleton.SCAF_RE.search(text):
             if self.docs is None:
                 self._docs_reload()
@@ -4376,7 +4484,10 @@ class ToolCtl:
         #     lines this diff actually touches, 'what needs review' ranks
         #     files by deterministic risk, 'todo list' inventories
         #     TODO/FIXME markers.
-        import rebar_pr
+        try:
+            import rebar_pr
+        except ImportError:
+            rebar_pr = _ABSENT
         if (rebar_pr.PR_REVIEW_RE.search(text)
                 or rebar_pr.DIFF_RE.search(text)
                 or rebar_pr.TRIAGE_RE.search(text)
@@ -4410,8 +4521,14 @@ class ToolCtl:
         #     review mode ('review X for security', 34.6% use / highest
         #     growth) rides the review organ. git stays read-only;
         #     nothing writes to the repository.
-        import rebar_dev
-        import rebar_hunt
+        try:
+            import rebar_dev
+        except ImportError:
+            rebar_dev = _ABSENT
+        try:
+            import rebar_hunt
+        except ImportError:
+            rebar_hunt = _ABSENT
         if (rebar_dev.MERGE_RE.search(text) or rebar_dev.TEST_RE.search(text)
                 or rebar_dev.DEBUG_RE.search(text)
                 or rebar_dev.DOCINV_RE.search(text)

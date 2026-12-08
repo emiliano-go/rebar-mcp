@@ -9,7 +9,7 @@ description = "The rebar record tools as an MCP server: fifteen tools, one valid
 requires-python = ">=3.9"
 
 [tool.setuptools]
-packages = ["rebar_mcp"]
+packages = ["rebartools"]
 
 [tool.setuptools.package-data]
-rebar_mcp = ["tools_registry.json"]
+rebartools = ["tools_registry.json"]

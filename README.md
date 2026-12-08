@@ -7,20 +7,20 @@ the one process that also carried a 3M-parameter language model, a grammar
 compiler and a GPU dependency it never used. This repository is the tool layer
 on its own:
 
-    rebar_mcp/tool_ctl.py         the engine: routing, typed extraction, archives
-    rebar_mcp/capture.py          files that arrive with a request
-    rebar_mcp/rebar_access.py     who may touch what
-    rebar_mcp/rebar_window.py     time windows over records
-    rebar_mcp/tools_registry.json the fifteen tools, and their contract
-    rebar_mcp/server.py           the same contract, over MCP
+    rebartools/tool_ctl.py         the engine: routing, typed extraction, archives
+    rebartools/capture.py          files that arrive with a request
+    rebartools/rebar_access.py     who may touch what
+    rebartools/rebar_window.py     time windows over records
+    rebartools/tools_registry.json the fifteen tools, and their contract
+    rebartools/server.py           the same contract, over MCP
 
 Pure standard library. No torch, no model, no GPU.
 
 ## Running it
 
-    python -m rebar_mcp.server --list        # the MCP tool list
-    python -m rebar_mcp.server --selftest    # create and read one record
-    python -m rebar_mcp.server               # MCP over stdio
+    python -m rebartools.server --list        # the MCP tool list
+    python -m rebartools.server --selftest    # create and read one record
+    python -m rebartools.server               # MCP over stdio
 
 One MCP tool is exposed per organ tool, with an `action` argument and the
 tool's own typed fields, so a client never has to know a particular tool's

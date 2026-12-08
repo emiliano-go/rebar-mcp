@@ -7,8 +7,8 @@ inside the organ that happens to route to it.
 
 Two entry points:
 
-    python -m rebar_mcp.server            # MCP over stdio
-    python -m rebar_mcp.server --list     # the tool list, for inspection
+    python -m rebartools.server            # MCP over stdio
+    python -m rebartools.server --list     # the tool list, for inspection
 
 The wire is JSON-RPC 2.0 over newline-delimited JSON, which is what MCP's stdio
 transport is. One MCP tool is exposed per organ tool, with an `action` argument
@@ -35,12 +35,6 @@ _TYPE_SCHEMA = {
     "keyword": {"type": "string", "description": "the record's own name"},
 }
 
-# how a typed field is said out loud when a structured call is turned back into
-# the sentence the contract validates
-_SAY = (("money", "for %s"), ("date", "on %s"), ("time", "at %s"),
-        ("person", "with %s"), ("place", "in %s"))
-
-
 def _controller(data=None):
     return tool_ctl.ToolCtl(user=os.environ.get("REBAR_MCP_USER", "default"),
                             data=data or os.environ.get("REBAR_MCP_DATA"))
@@ -51,7 +45,10 @@ def mcp_tools(ctrl):
     out = []
     for name in sorted(getattr(ctrl, "tools", {})):
         spec = ctrl.tools[name]
-        props = {"action": {"type": "string",
+        props = {"text": {"type": "string",
+                          "description": "the request in your own words; "
+                                         "overrides the structured fields"},
+                 "action": {"type": "string",
                             "enum": spec.get("actions") or ["create"],
                             "description": "what to do with this record"}}
         for field, typ in (spec.get("fields") or {}).items():
@@ -69,46 +66,59 @@ def mcp_tools(ctrl):
     return out
 
 
+# The phrasing each tool is known to accept, filled from the call's own fields.
+# These are the same shapes the organ's battery tests, so a structured call
+# lands on a sentence the engine has been measured against. A tool with no
+# template here is not guessed at: it refuses and asks for `text`.
+TEMPLATES = {
+    "expenses": "i spent {amount} on {item}",
+    "shopping": "add {item} to my shopping list",
+    "facts": "remember that my {title} is {value}",
+    "books": "add {title} to my books due {date}",
+    "meetings": "schedule a meeting {who} on {date} at {time}",
+    "contacts": "add contact {person}, birthday {date}",
+    "inventory": "add {number} {item} to inventory",
+    "travel": "add a trip to {place} on {date}",
+    "issues": "add an issue: {title} due {date}",
+    "jobs": "log a job: {title}",
+    "messages": "add a message: {text}",
+    "invoices": "create an invoice for {item} {amount}",
+    "subscriptions": "add a subscription: {item} {amount}",
+    "meds": "i took my {item} at {time}",
+}
+
+
 def _sentence(spec, action, args):
     """The canonical sentence for one structured call.
 
     The engine is a text contract - that is the guarantee it makes - so a
     structured call is rendered back into that contract rather than reaching
-    around it. Anything the sentence builder cannot say is a refusal, not a
-    silent drop.
+    around it. Anything this cannot render is a refusal, never a guess.
     """
-    fields = spec.get("fields") or {}
-    name_field = next((f for f, t in fields.items() if t == "keyword"), None)
-    subject = args.get(name_field) if name_field else None
-    if action == "query" and not subject:
+    if isinstance(args.get("text"), str) and args["text"].strip():
+        # the caller said it in words: that is the contract itself
+        return args["text"].strip()
+    if action == "query":
         return "what is in my %s" % spec["name"].replace("_", " ")
-    if not subject:
-        raise ValueError("a create, edit or delete needs %s"
-                         % (name_field or "a name"))
-    if action == "create":
-        head = "add %s" % subject
-    elif action == "delete":
-        return "remove %s" % subject
-    elif action == "edit":
-        head = "change %s" % subject
-    else:
-        return "what is my %s %s" % (spec["name"].replace("_", " "), subject)
-    tail = []
+    name = spec["name"]
+    tpl = TEMPLATES.get(name)
+    if tpl is None:
+        raise ValueError("%s has no phrasing here yet; pass `text` with the "
+                         "request in your own words, which is what the engine "
+                         "validates anyway" % name)
+    fields = spec.get("fields") or {}
+    slots = {}
     for field, typ in fields.items():
-        if field == name_field or field not in args:
-            continue
-        val = args[field]
-        for want, fmt in _SAY:
-            if typ == want:
-                tail.append(fmt % val)
-                break
-        else:
-            if typ == "boolean":
-                continue
-            tail.append(str(val))
-    if action == "edit" and tail:
-        return "%s to %s" % (head, tail[0].split(" ", 1)[-1])
-    return " ".join([head] + tail)
+        if field in args and args[field] not in (None, ""):
+            slots[field] = args[field]
+    # the two-word people phrasing the engine expects
+    slots.setdefault("who", ("with %s" % slots["person"]) if "person" in slots
+                     else "")
+    try:
+        return " ".join(tpl.format(**slots).split())
+    except KeyError as e:
+        raise ValueError("%s needs %s for a %s; say it in words with `text` "
+                         "instead" % (name, e, action))
 
 
 def call(ctrl, name, args):
@@ -228,3 +238,7 @@ def _selftest(ctrl):
         print("%s %-9s %-28s %s" % (flag, name, json.dumps(args), body[:90]))
     print("\n%d failure(s)" % fails)
     return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
