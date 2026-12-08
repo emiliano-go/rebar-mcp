@@ -14,18 +14,24 @@ refuse, and so must a keyword the ledger declares but holds no record for,
 because the total of everything is not the total for that thing.
 
 These gates hold both halves, since a fix that made every listing answer would
-pass the first half alone.
+pass the first half alone. They also hold what the answer looks like: a list
+line leads with the thing, and the day the store recorded it appears as a day
+rather than as a timestamp with microseconds.
 """
 import os
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.abspath(os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "..", "rebar", "tool_system")))
 
 os.environ["REBAR_TOTEM"] = "0"
 DATA = tempfile.mkdtemp(prefix="list_q_")
 
 import rebartools.tool_ctl as tool_ctl  # noqa: E402
+import rebar_api  # noqa: E402
 
 fails = 0
 
@@ -99,6 +105,22 @@ total = ctl.handle("how much did i spend in total")
 gate("the total is still the total",
      total.get("status") == "done" and total.get("sum") == 29.5,
      (total.get("status"), total.get("sum")))
+
+# 5. the singular wording is the same question, and the answer reads like a list
+grocery = ctl.handle("what is on my grocery list")
+rows = grocery.get("records") or []
+gate("the singular wording answers the same list",
+     grocery.get("status") == "done" and len(rows) == 2,
+     (grocery.get("status"), len(rows)))
+listed = [line for line in
+          rebar_api.render(ctl.handle("what is on my shopping list")).splitlines()
+          if line.startswith("- ")]
+first = listed[0] if listed else ""
+gate("a list line leads with what the thing is",
+     "item:" in first and first.index("item:") < first.index("since:")
+     if "since:" in first else False, first)
+gate("a recorded day is shown as a day, not a timestamp",
+     "since:" in first and "T" not in first.split("since:")[1], first)
 
 print("LIST-QUESTION-%s" % ("OK" if fails == 0 else "FAILED"))
 sys.exit(1 if fails else 0)
