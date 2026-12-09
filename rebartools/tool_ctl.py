@@ -931,6 +931,13 @@ REQ_FIELDS = {"expenses": ["amount"], "meetings": ["date", "time"],
               "meds": ["time"]}
 # A novel-name candidate containing these words is a phrase fragment
 # ("to my shopping list"), never a name.
+ASK_STOP = {
+    "what", "whats", "where", "when", "which", "who", "whom", "whose", "why",
+    "how", "does", "did", "is", "are", "was", "were", "has", "have", "had",
+    "tell", "please", "say", "says", "said", "about", "many", "much",
+}
+
+
 LEARN_STOP = {"my", "your", "the", "a", "an", "to", "on", "for", "of",
               "at", "in", "and", "or", "with", "is"}
 
@@ -5095,6 +5102,58 @@ class ToolCtl:
             return None
         return {"status": "done", "tool": "facts", "action": "query",
                 "records": hits, "source": "fact-rescue"}
+
+    def _documentary_answer(self, text):
+        """The section of a document this install read, if the question is about it.
+
+        Documentary memory has kept one memory per declared section since the ingest
+        writer landed, carrying the file, the section path and the byte range it was
+        read from, and nothing read it back: a question a document answers abstained
+        as if the document were not there. The rule is strict on purpose - every
+        content word of the question has to appear in the section - because free-text
+        recall returns whatever ranked highest, and the top section of an unrelated
+        manual is a wrong answer with a citation attached, which is worse than the
+        refusal it replaced. A question mixing two documents' vocabulary declines
+        here rather than picking one of them.
+        """
+        c = self._totem()
+        if c is None:
+            return None
+        asked = set(re.findall(r"[a-z0-9]{4,}", (text or "").lower()))
+        words = sorted(asked - LEARN_STOP - ASK_STOP)
+        if len(words) < 2:
+            return None
+        try:
+            hits = c.memory_search(text, tags=["rebar", "memory:documentary"],
+                                   limit=10, require_all_tags=True)
+        except Exception as e:
+            sys.stderr.write("rebar documentary recall failed: %s\n" % e)
+            return None
+        for h in hits or []:
+            body = ("%s %s" % (h.get("title") or "",
+                               h.get("statement") or "")).lower()
+            if not all(w in body for w in words):
+                continue
+            meta = h.get("metadata") or {}
+            stated = str(h.get("statement") or "")
+            return {
+                "status": "done",
+                "tool": "documents",
+                "action": "query",
+                "answer": stated,
+                "source": "documentary memory",
+                "evidence": [{
+                    "tool": "documents",
+                    "memory": h.get("id"),
+                    "file": meta.get("file"),
+                    "section": meta.get("section") or h.get("title"),
+                    "anchor": meta.get("anchor"),
+                    "asserted_by": h.get("assertedBy") or "runtime",
+                    "verified": "stored",
+                    "digest": hashlib.sha1(stated.encode("utf-8")).hexdigest(),
+                }],
+            }
+        return None
 
     def _totem_fallback(self, tool, text):
         """Query fallback: the local record is gone but Totem remembers.
@@ -9272,6 +9331,13 @@ class ToolCtl:
         tool = ((self._route_correction or {}).get("tool")
                 or self.route(text) or _stmt)
         if tool is None:
+            # A document this install read is somewhere an answer can come from, and
+            # nothing had ever asked it. Tried before the abstain and before the
+            # decoder, because this is a read with a citation attached and not a
+            # repair of anything.
+            doc = self._documentary_answer(text)
+            if doc is not None:
+                return doc
             r = {"status": "abstain", "reason": "no_tool"}
             if self._docs_note:
                 r["detail"] = "documents say: %s" % self._docs_note
