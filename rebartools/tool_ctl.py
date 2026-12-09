@@ -1000,6 +1000,60 @@ def _aware(stamp):
     return got.isoformat(timespec="microseconds")
 
 
+def _older(left, right):
+    """Whether one stamp is strictly earlier than another, as instants.
+
+    One side is usually naive local (a record's own clock) and the other aware
+    (an edge that came back from the store), and comparing those two raises
+    instead of answering. A missing stamp is not older than anything: unknown is
+    not the same as ancient, and a window whose start nobody wrote down cannot be
+    shown to open before a date.
+    """
+    import datetime
+
+    def got(stamp):
+        if not stamp:
+            return None
+        try:
+            out = datetime.datetime.fromisoformat(str(stamp))
+        except ValueError:
+            return None
+        return out if out.tzinfo else out.astimezone()
+
+    one, other = got(left), got(right)
+    return one is not None and other is not None and one < other
+
+
+def _date_words(stamp):
+    """A stated period in the words a person would use for it.
+
+    Said back as "2015" or "03/2015" rather than as the store's filing, because
+    a reply that answers "since 2015-01-01T00:00:00" is reading its own index
+    out loud to somebody who said four digits.
+    """
+    raw = str(stamp or "")
+    if len(raw) < 10:
+        return ""
+    return raw[:4] if raw[5:10] == "01-01" else "%s/%s" % (raw[5:7], raw[:4])
+
+
+def _without_date(value):
+    """A value with a stated period taken out of it, when it carries one.
+
+    The date is the window, and a value that keeps it reads back as "montevideo
+    since 2019": a fact whose wording changes every time it is said and which
+    states the same thing twice. A remainder with nothing in it is not a value,
+    so the original stands rather than storing an empty string.
+    """
+    if not isinstance(value, str):
+        return value
+    m = STATED_SINCE_RE.search(value.lower())
+    if not m:
+        return value
+    kept = " ".join((value[:m.start()] + value[m.end():]).split())
+    return kept.strip(" ,;.'\"-") or value
+
+
 # When a stated fact began, when the sentence says so. The cue word is required:
 # a year on its own is usually the value, and a rule that read every year as a
 # date would date "my locker code is 2019" to 2019.
@@ -4301,6 +4355,12 @@ class ToolCtl:
 
     def do_edit(self, tool, rec, changes):
         self._authorize(tool, "edit")
+        # a day the correcting sentence named is an edge, not a field. It is not
+        # declared, so leaving it in `changes` would write a date into the record
+        # as if it were a value and file the previous value into `was` as though
+        # the person had changed two things instead of one
+        changes = dict(changes or {})
+        stated = changes.pop("_stated_since", None)
         records = self._load(tool)
         for r in records:
             if r["id"] == rec["id"]:
@@ -4316,10 +4376,26 @@ class ToolCtl:
                          if k not in ("was", "valid_from") and r.get(k) != v}
                 if moved:
                     was = list(r.get("was") or [])
+                    # the window the replaced value occupied starts at the day it
+                    # said it began, not at the day it was written down: a fact
+                    # taught today as true since 2019 has been true since 2019,
+                    # and closing its window on the day of the lesson would leave
+                    # it current for the years its successor already covers
                     was.append({"at": now, "valid_from": r.get("valid_from"),
+                                "since": r.get("stated_since"),
                                 "changed": moved})
                     r["was"] = was
+                    # written now either way: when a value was learned and when it
+                    # became true are two facts about it, and collapsing them is
+                    # what dated every correction to the moment of the correction
                     r["valid_from"] = now
+                    if stated:
+                        r["stated_since"] = stated
+                    else:
+                        # the new value was said now and the sentence gave it no
+                        # date, so it did not begin in an earlier year merely
+                        # because the value it replaces did
+                        r.pop("stated_since", None)
                 r.update({k: v for k, v in changes.items()
                           if k not in ("was", "valid_from")})
                 self._derive_relations(tool, r)
@@ -4686,7 +4762,11 @@ class ToolCtl:
             return None
         old = rec.get("totem_id")
         title = rec.get("title", rec.get("item", rec["id"]))
-        stamp = _now_window()
+        # the new value began when its sentence said, when it said anything. A
+        # correction dated in the past is a statement about a time before this
+        # turn, and dating the successor to this turn would leave both values
+        # true for every year between the two
+        stamp = _aware(rec.get("stated_since")) or _now_window()
         try:
             r = c.memory_create(
                 "observation",
@@ -4707,9 +4787,22 @@ class ToolCtl:
                 # close the window the older value was true for, so a question
                 # about now stops there while a question about before still
                 # reaches it; without this the store would return both values as
-                # current, which its own search does even for stale rows
+                # current, which its own search does even for stale rows. It
+                # closes where the successor opened rather than at this turn, so
+                # the two windows meet instead of overlapping
+                edge = stamp
+                was = (rec.get("was") or [{}])[-1]
+                held = was.get("since") or was.get("valid_from")
+                if not _older(held, stamp):
+                    # a window cannot close before it opens, and the store says
+                    # so rather than accepting it. A successor dated earlier than
+                    # the value it replaces, or one whose start nobody recorded,
+                    # still has to stop the old value being current, so it stops
+                    # now and the overlap is the person's own statement rather
+                    # than an invention of this function
+                    edge = _now_window()
                 try:
-                    c.memory_update(old, valid_to=stamp,
+                    c.memory_update(old, valid_to=edge,
                                     reason="rebar superseded by %s" % mid)
                 except Exception as e:
                     sys.stderr.write("rebar totem close failed: %s\n" % e)
@@ -8944,6 +9037,11 @@ class ToolCtl:
         # 5. split edit targets: identifiers before the last ' to '/' as '
         ident_text = text
         target_text = None
+        # the sentence may say when this value began, and that day is an edge of
+        # the record rather than part of the value. Read from the whole sentence,
+        # because an edit splits the date off with its target: "to salto since
+        # 2020" leaves ident_text holding none of it
+        since = (self.stated_since(text) if tool == "facts" else None)
         if action == "edit":
             m = re.split(r"\b(?:to|as)\b(?![^ ]*$)", text, flags=re.IGNORECASE)
             if len(m) >= 2:
@@ -8954,6 +9052,9 @@ class ToolCtl:
                 if not changes:
                     return {"status": "abstain", "reason": "unsupported_field",
                             "tool": tool}
+                if since:
+                    changes["value"] = _without_date(changes.get("value"))
+                    changes["_stated_since"] = since
 
         # 6. extract + act
         fields = self.extract(ident_text, tool)
@@ -9192,6 +9293,13 @@ class ToolCtl:
             if "source" in t["fields"]:
                 # multi-user provenance: who taught this record
                 fields["source"] = "user:" + self.user
+            if since:
+                # the date is the window and not the value, and the record must
+                # carry it before the confirm gate answers: a confirmation is a
+                # second turn, and the words that said 2019 are gone by then
+                fields["_stated_since"] = since
+                if isinstance(fields.get("value"), str):
+                    fields["value"] = _without_date(fields["value"])
             if t.get("unique_topic") and not fields.get("value"):
                 return {"status": "abstain", "reason": "no_value", "tool": tool,
                         "note": "a fact needs a value - state it as "
@@ -9237,34 +9345,23 @@ class ToolCtl:
                 old = next((r for r in recs
                             if r.get("title") == topic), None)
                 if old is not None:
+                    changes = {"value": fields["value"]}
+                    if since:
+                        # the correcting sentence dated the new value, so the
+                        # replacement carries its own edge and the value it
+                        # replaces stops where the new one starts instead of
+                        # running on to this turn
+                        changes["_stated_since"] = since
                     self.pending = {"action": "edit", "tool": tool,
-                                    "record": old,
-                                    "changes": {"value": fields["value"]}}
+                                    "record": old, "changes": changes}
                     return {"status": "pending_confirm", "tool": tool,
                             "action": "edit",
                             "note": "already on record: %s = %s "
-                                    "(source: %s); confirm to update to %s"
+                                    "(source: %s); confirm to update to %s%s"
                                     % (topic, old.get("value", ""),
-                                       old.get("source", ""), fields["value"])}
-            since = self.stated_since(ident_text) if tool == "facts" else None
-            if since:
-                # the sentence says when the fact began, and the record has to
-                # carry that before the confirm gate answers: a confirmation is a
-                # second turn, and the words that said 2019 are gone by then
-                fields["_stated_since"] = since
-                # the date is the window and not the value. Kept in both, the
-                # value reads back as "montevideo since 2019", which is a fact
-                # whose wording changes when it is said again and which says the
-                # same thing twice: the window already carries the date
-                value = fields.get("value")
-                if isinstance(value, str):
-                    m2 = STATED_SINCE_RE.search(value.lower())
-                    if m2:
-                        kept = " ".join(
-                            (value[:m2.start()] + value[m2.end():]).split()
-                        ).strip(" ,;.'\"-")
-                        if kept:
-                            fields["value"] = kept
+                                       old.get("source", ""), fields["value"],
+                                       (" since " + _date_words(since))
+                                       if since else "")}
             if t.get("confirm_create"):
                 self.pending = {"action": "create", "tool": tool, "changes": fields}
                 return {"status": "pending_confirm", "tool": tool, "action": "create"}
