@@ -406,6 +406,22 @@ def stock_statement(text):
 SHAPING_WORDS = SHAPE_WORDS | DATE_WORDS | FUNCTION_WORDS
 
 
+def transposed(a, b):
+    """Whether two words differ only by two letters in each other's place.
+
+    "lunhc" is "lunch" with its last two letters swapped, which a reader takes
+    for the same word while a plain edit distance counts it as two edits. Two
+    fingers on a keyboard landing out of order is the commonest misspelling
+    there is, so a rule that calls it two slips refuses the figure the person
+    was one keystroke away from asking for.
+    """
+    if len(a) != len(b):
+        return False
+    diff = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    return (len(diff) == 2 and diff[1] == diff[0] + 1
+            and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+
+
 def _slip(a, b):
     """Whether two words are one or two typos apart, which a reader tolerates.
 
@@ -423,7 +439,7 @@ def _slip(a, b):
             cur.append(min(prev[j] + 1, cur[j - 1] + 1,
                            prev[j - 1] + (ca != cb)))
         prev = cur
-    return prev[-1] <= (1 if len(b) < 6 else 2)
+    return prev[-1] <= (1 if len(b) < 6 else 2) or transposed(a, b)
 
 
 def _vocabulary(spec):
@@ -513,7 +529,7 @@ def slips_apart(a, b):
     if abs(len(a) - len(b)) > 1:
         return False
     if len(a) == len(b):
-        return sum(1 for x, y in zip(a, b) if x != y) == 1
+        return sum(1 for x, y in zip(a, b) if x != y) == 1 or transposed(a, b)
     if len(a) > len(b):
         a, b = b, a
     i = 0

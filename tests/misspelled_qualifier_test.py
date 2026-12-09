@@ -59,6 +59,15 @@ note = (r.get("note") or "")
 gate("a correctly spelled qualifier is not called a misspelling",
      r.get("sum") == 12.0 and "misspelling" not in note, note)
 
+# 3b. a swap of two letters is one slip, not two: "lunhc" is "lunch". Two
+#     fingers landing out of order is the commonest misspelling there is, and a
+#     plain edit distance calls it two edits, which refused the figure the
+#     person was one keystroke from asking for.
+r = ctl.handle("how much did i spend on lunhc")
+gate("a transposition is read as the value it was typed for",
+     r.get("status") == "done" and r.get("sum") == 25.0,
+     (r.get("status"), r.get("sum"), r.get("note")))
+
 # 4. a word nothing resembles still refuses plainly, and offers the total
 r = ctl.handle("how much did i spend on a submarine")
 gate("a subject the ledger does not hold still refuses",
