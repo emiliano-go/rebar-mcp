@@ -1296,6 +1296,47 @@ def pure_decline(text):
         return False
     return all(w in _DECLINE_SOFT for w in words[1:])
 
+
+# A person correcting the assistant says so first: "no, the gate is 1234",
+# "actually it is salto". The marker is how they said it, not part of what they
+# said, and what follows is the sentence the stores have to classify. Left on, it
+# defeats every detector anchored at the start of a sentence - the shape that
+# turns "my home town is salto" into something to keep is anchored at the
+# possessive - so a correction routed to exactly the right tool arrived with no
+# action and was dropped, while the same words without the marker landed and
+# replaced the value. The person did the correcting right and got nothing.
+_CORRECTION_SOFT = re.compile(
+    r"^\s*(?:actually|sorry|correction|wrong)\b\s*[,.:;]?\s*(?=\S)",
+    re.IGNORECASE)
+# "no" is also a determiner, so it is only a marker when punctuation separates it
+# ("no, ...") or when what follows is the owner stating something of their own
+# ("no my home town is salto"). "no milk in the fridge" is not a correction.
+_CORRECTION_NO = re.compile(
+    r"^\s*(?:no|nope)\b\s*[,.:;]\s*(?=\S)", re.IGNORECASE)
+_CORRECTION_NO_MINE = re.compile(
+    r"^\s*(?:no|nope)\s+(?=(?:my|our)\b)", re.IGNORECASE)
+
+
+def corrected_statement(text):
+    """The sentence a correction is about, with the marker announcing it gone.
+
+    Only the marker goes, and only when something is behind it. A bare "no" is a
+    decline or an answer to a question rather than a statement, and "no thanks"
+    is neither, so both come back unchanged and every path downstream behaves
+    exactly as it did before.
+    """
+    if not text:
+        return text
+    for rx in (_CORRECTION_SOFT, _CORRECTION_NO, _CORRECTION_NO_MINE):
+        m = rx.match(text)
+        if not m:
+            continue
+        rest = text[m.end():].strip()
+        if len(rest.split()) >= 2:
+            return rest
+    return text
+
+
 # the chat harness sends machine requests through the model surface: a
 # session-title generator and a per-turn time notice. Both are answered
 # gracefully (a usable title, a short ack) instead of "I won't answer that".
@@ -8668,6 +8709,10 @@ class ToolCtl:
         return r
 
     def _handle(self, text):
+        # a correction announces itself first, and the announcement is stripped
+        # before anything reads the sentence: every detector that decides what the
+        # sentence IS anchors on where it starts
+        text = corrected_statement(text)
         low = text.lower().strip()
 
         # 0. harness machine requests: session-title generation and the
