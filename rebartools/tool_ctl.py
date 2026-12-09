@@ -1339,6 +1339,23 @@ RE_MONEY_BARE = re.compile(r"\b(?:(?:spent|paid|pay|cost|costs|charged|charge"
 # carry through byte-exact (the [A-Z] class alone truncates at the accent)
 _CAP_NAME = r"[A-ZÀ-ÖØ-Þ][^\W\d_]+"
 RE_PERSON = re.compile(r"\bwith\s+(%s)\b" % _CAP_NAME)
+# The same anchor accepting a name typed in lower case, which is how most
+# sentences are typed. A capital is the product's way of telling a name from the
+# words around it and it is still tried first, but it cannot be the only way:
+# `schedule a meeting with isla` names a person exactly as clearly as `with
+# Isla` does, and the anchor word itself says so. What must never happen is the
+# name being dropped in silence and the meeting written for nobody.
+RE_PERSON_ANY = re.compile(r"\bwith\s+([^\W\d_]{2,})\b", re.IGNORECASE)
+# Words that follow "with" without naming a person: articles, pronouns, the
+# small words a sentence puts between the anchor and the rest of itself, and
+# the nouns a meeting is *about* rather than *with*.
+_NOT_A_PERSON = frozenset((
+    "a an the my your his her its our their this that these those"
+    " me him them us you it someone anyone everyone nobody somebody"
+    " and or but at on in for to of from by with"
+    " meeting meetings lunch breakfast coffee call sync standup review"
+    " dentist gym session retro offsite appointment budget"
+).split())
 RE_PLACE = re.compile(r"\b(?:in|at)\s+(?:the\s+)?([A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)*)"
                       r"|\b(Room\s+[A-Z])\b")
 RE_NUM = re.compile(r"\b(\d+)\b")
@@ -3811,26 +3828,46 @@ class ToolCtl:
         return None
 
     def ex_person(self, text):
-        m = RE_PERSON.search(text)
-        if m:
-            return m.group(1)
-        return None
+        names = self._person_names(text)
+        return names[0] if names else None
 
     def ex_person_all(self, text):
         """Every person named in the request: the 'with X' anchor plus any
         'and Y' / ', Y' continuations. Multi-person questions are conditions
         that must ALL hold ('with Nina and Leo' is a joint meeting)."""
-        m = re.search(r"\bwith\s+(%s)" % _CAP_NAME, text)
-        if not m:
-            return []
-        names = [m.group(1)]
-        rest = text[m.end():]
+        return self._person_names(text)
+
+    def _person_names(self, text):
+        """People named after the 'with' anchor, in the case they were typed.
+
+        A capital is tried first, because it is the product's oldest signal that
+        a token is a name. It is not the only signal, and treating it as the
+        only one cost the person their own words: `schedule a meeting with isla`
+        matched nothing, so `who` stayed empty and the meeting was written for
+        nobody - a record that answers a narrower request than the one made, in
+        silence. The anchor is what says the next token is who the meeting is
+        with, so a lower-case token counts unless it is one of the words that
+        never names a person.
+        """
+        names = []
+        m = RE_PERSON.search(text)
+        if m:
+            names.append(m.group(1))
+            rest = text[m.end():]
+        else:
+            m = RE_PERSON_ANY.search(text)
+            if not m or m.group(1).lower() in _NOT_A_PERSON:
+                return names
+            names.append(m.group(1))
+            rest = text[m.end():]
         while True:
-            m2 = re.match(r"(?:\s*,\s*(?:and\s+)?|\s+and\s+)(%s)"
-                          % _CAP_NAME, rest)
+            m2 = re.match(r"(?:\s*,\s*(?:and\s+)?|\s+and\s+)([^\W\d_]{2,})",
+                          rest)
             if not m2:
                 break
-            names.append(m2.group(1))
+            word = m2.group(1)
+            if word[:1].isupper() or word.lower() not in _NOT_A_PERSON:
+                names.append(word)
             rest = rest[m2.end():]
         return names
 
