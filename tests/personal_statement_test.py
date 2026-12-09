@@ -13,6 +13,12 @@ question went out for a web answer. The gates now hold both languages, and hold
 a general question in each of them open, because a guard that refuses to search
 anything is not the same guard as one that refuses to search you.
 
+A possessive with no question word is the other half of that: "mis gastos de
+este mes" asks for a record without asking a question, and it went to the search
+engine while a how-to that merely mentions a bike was refused. Both are gated,
+because a guard that reads the possessive but not the shape is wrong in both
+directions at once.
+
 A credential in this shape is refused rather than kept, because the product says
 it does not store secrets and that promise should be true of "my locker code is
 4417" as much as of "my password is hunter2". A postal code is not a credential,
@@ -143,6 +149,22 @@ before = len(calls)
 ctl2.handle("quien pinto el techo de la capilla sixtina")
 gate("control: a general Spanish question is still searched",
      len(calls) > before, calls[before:])
+
+# A possessive with no question word is a lookup written as a noun phrase, and
+# it is the shape a person actually reaches for when they are not phrasing a
+# question. These four went to the search engine until 08/12/26.
+for phrase in ("mis gastos de este mes", "mi lista de compras",
+               "mi documento de identidad", "muestrame mis gastos"):
+    before = len(calls)
+    out = ctl2.handle(phrase)
+    gate("a Spanish lookup written as a phrase is not searched: %s" % phrase,
+         len(calls) == before and out.get("status") == "abstain",
+         (calls[before:], out.get("status"), out.get("reason")))
+
+before = len(calls)
+howto = ctl2.handle("como arreglo la cadena de mi bicicleta")
+gate("control: a Spanish how-to with a possessive is still searched",
+     len(calls) > before, (calls[before:], howto.get("status")))
 
 print("STATEMENT-%s" % ("OK" if fails == 0 else "FAILED"))
 sys.exit(1 if fails else 0)

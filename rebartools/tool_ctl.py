@@ -551,16 +551,23 @@ def _plain(text):
 
 
 # A Spanish question carries its "I" in the verb or in a possessive: "cuanto
-# gaste en total" has no word for "I" anywhere in it. An interrogative plus one
-# of those names a question about the asker's own world, which is the one shape
-# the web fallback must never answer. Neither half alone is enough - "cuanto
-# mide la torre eiffel" is not a question about anyone's records.
+# gaste en total" has no word for "I" anywhere in it. A possessive with no
+# question word is a lookup written as a noun phrase - "mis gastos de este mes",
+# "mi lista de compras" - which is how a person asks for a record when they are
+# not phrasing it as a question. Both name the asker's own world, which is the
+# one shape the web fallback must never answer.
 _ES_ASK = re.compile(r"\b(?:cuanto|cuanta|cuantos|cuantas|cuando|donde|que|"
                      r"cual|cuales|quien|quienes|como)\b")
 _ES_MINE = re.compile(r"\b(?:mi|mis|mio|mia|mios|mias|nuestro|nuestra|"
                       r"nuestros|nuestras|yo|conmigo)\b")
 _ES_DID = re.compile(r"\b(?:gaste|compre|pague|anote|guarde|tome|pedi|pido|"
                      r"debo|tengo|tuve|recibi|envie)\b")
+# A how-to question mentions the asker's things without being about their
+# records: "como arreglo la cadena de mi bicicleta" names a bike, and the answer
+# to it is on the open web. English draws the same line - "how do I fix my bike
+# chain" is not personal there either - so the pronoun is not the test on its own.
+_ES_HOWTO = re.compile(r"^(?:como|que\s+(?:puedo|debo|hago|necesito)|"
+                       r"donde\s+puedo|para\s+que)\b")
 
 
 def could_be_a_slip(word, tool, spec, cands=()):
@@ -6214,9 +6221,22 @@ class ToolCtl:
         word for "I" anywhere in it, so nothing here matched, and the question
         left for the open web, which answered it with strangers' words about
         metabolic rate under citations that made them look like an answer to the
-        question asked. Spanish puts the person inside the verb, so the test is
-        an interrogative plus either a possessive or a first-person verb, and
-        both halves are needed: "cuanto mide la torre eiffel" is nobody's record.
+        question asked.
+
+        The repair on that day was a shape test - an interrogative plus a
+        possessive or a first-person verb - and measured over sixteen Spanish
+        sentences it was wrong in both directions at once: "mis gastos de este
+        mes" has no question word and went to the search engine anyway, while
+        "como arreglo la cadena de mi bicicleta" was refused for the possessive
+        in it. A possessive with no question word is a lookup written as a noun
+        phrase, and a possessive inside a how-to is not, which is the line
+        English already draws at "how do I fix my bike chain".
+
+        Two sentences are refused on purpose because nothing here can tell them
+        apart from a lookup: "cual es la capital de mi pais" and "que significa
+        la palabra mi" both read as questions about the asker's world. The cost
+        of being wrong that way is a refusal the person can rephrase; the cost
+        of the other way is a confident answer from strangers.
         """
         low = re.sub(r"\s+", " ", (text or "").lower()).strip()
         flat = _plain(low)
@@ -6229,8 +6249,14 @@ class ToolCtl:
                 return True
             if re.match(r"^(?:show|list|tell) (?:me )?(?:my|our)\b", flat):
                 return True
-        if _ES_ASK.search(flat) and (_ES_MINE.search(flat)
-                                     or _ES_DID.search(flat)):
+        mine = bool(_ES_MINE.search(flat))
+        asks = bool(_ES_ASK.search(flat))
+        if mine and not asks:
+            # "mi lista de compras", "mis gastos de este mes": a lookup written
+            # as a noun phrase, with no question in it to answer from the web
+            return True
+        if asks and not _ES_HOWTO.match(flat) and (mine
+                                                   or _ES_DID.search(flat)):
             return True
         return False
 
