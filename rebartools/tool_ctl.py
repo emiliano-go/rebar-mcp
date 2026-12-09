@@ -5089,6 +5089,20 @@ class ToolCtl:
                   "skipped": "skipped",
                   "paused": "paused"}
 
+    def _plan_word(self, s):
+        """The word a step's status reads as.
+
+        A condition that did not hold used to render as "done", which said the
+        opposite of what happened: the step it guarded was visibly skipped
+        while the condition carrying it claimed success. The verdict is stored
+        on the step, so the reader is told which way the condition went
+        instead of having to infer it from the step below.
+        """
+        res = s.get("result") or {}
+        if s.get("status") == "done" and res.get("action") == "condition":
+            return "met" if res.get("met") else "not met"
+        return self._PLAN_WORD.get(s["status"], s["status"])
+
     def _plan_summary(self):
         """The plan as a person reads it.
 
@@ -5098,8 +5112,7 @@ class ToolCtl:
         stores, so only the rendering changes; a status with no plain word
         keeps its token rather than inventing one.
         """
-        return ["%d. %s - %s" % (i + 1, s["text"],
-                                 self._PLAN_WORD.get(s["status"], s["status"]))
+        return ["%d. %s - %s" % (i + 1, s["text"], self._plan_word(s))
                 for i, s in enumerate(self.plan["steps"])]
 
     def _plan_turn(self, text, low):
@@ -5700,7 +5713,8 @@ class ToolCtl:
                             "plan": self._plan_summary()}
                 s["status"] = "done"
                 s["result"] = {"status": "done", "tool": "plan",
-                               "action": "condition", "note": why}
+                               "action": "condition", "note": why,
+                               "met": bool(verdict)}
                 if not verdict:
                     # a false condition means its consequence does not run:
                     # skip it visibly rather than executing it anyway
