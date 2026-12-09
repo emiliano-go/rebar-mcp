@@ -980,6 +980,35 @@ def _now_window():
     return datetime.datetime.now().astimezone().isoformat(
         timespec="microseconds")
 
+
+def _aware(stamp):
+    """A stamp from a record as an instant the store can compare.
+
+    Records keep naive local times, and a store that orders instants refuses to
+    compare one of those with anything. A naive stamp means this machine's own
+    clock, so the offset it ends up carrying is this machine's.
+    """
+    import datetime
+    if not stamp:
+        return None
+    try:
+        got = datetime.datetime.fromisoformat(str(stamp))
+    except ValueError:
+        return None
+    if got.tzinfo is None:
+        got = got.astimezone()
+    return got.isoformat(timespec="microseconds")
+
+
+# When a stated fact began, when the sentence says so. The cue word is required:
+# a year on its own is usually the value, and a rule that read every year as a
+# date would date "my locker code is 2019" to 2019.
+STATED_SINCE_RE = re.compile(
+    r"\b(?:since|in|back in|from|during)\s+(?:(jan|feb|mar|apr|may|jun|jul|aug|"
+    r"sep|oct|nov|dec)[a-z]*\s+)?(\d{4})\b")
+STATED_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+                 "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+
 DOCS_RE = re.compile(
     r"\b(?:read|load|ingest|index|open)\s+(?:the\s+|my\s+)?(?:whole\s+|entire\s+)?"
     r"(?:docs?|documents?|files?|notes?|archive|folder|directory|markdown|"
@@ -3649,6 +3678,29 @@ class ToolCtl:
                 return d
         return None
 
+    def stated_since(self, text):
+        """The instant a stated fact began, when the sentence says when.
+
+        "I have lived in Montevideo since 2019" is not a fact about this
+        afternoon: it was true in 2019 and still is. Every fact the owner taught
+        was dated from the moment they taught it, so a question about what was
+        believed in 2020 answered that nothing was, about a sentence that said
+        2019 in it.
+
+        The period's first day is the instant, and that is the safe edge rather
+        than a precise claim: something true "since 2019" is true at any moment
+        of 2019, and dating it to the end of the year would make a question about
+        the middle of it miss a fact that was already true.
+        """
+        m = STATED_SINCE_RE.search((text or "").lower())
+        if not m:
+            return None
+        year = int(m.group(2))
+        if not 1900 <= year <= 2100:
+            return None
+        month = STATED_MONTHS.get((m.group(1) or "")[:3], 1)
+        return "%04d-%02d-01T00:00:00.000000" % (year, month)
+
     def ex_time(self, text):
         m = RE_TIME.search(text.lower())
         if m:
@@ -4166,6 +4218,7 @@ class ToolCtl:
         records = self._load(tool)
         nouns = fields.pop("_nouns", None)
         fields.pop("_persons", None)
+        stated = fields.pop("_stated_since", None)
         rec = {"id": self._next_id(tool)}
         for f in self.tools[tool]["fields"]:
             if f in fields and fields[f] is not None:
@@ -4190,6 +4243,11 @@ class ToolCtl:
         # correction cannot say when the old value stopped applying, and the
         # store could not answer "what was it before"
         rec.setdefault("valid_from", _now_stamp())
+        if stated:
+            # when the fact became true, kept apart from when it was written:
+            # "since 2019" names a window that opened before this conversation,
+            # and the mirror needs that edge to answer a question about 2019
+            rec["stated_since"] = stated
         self._derive_relations(tool, rec)
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)
@@ -4580,6 +4638,7 @@ class ToolCtl:
         if c is None:
             return None
         title = rec.get("title", rec.get("item", rec["id"]))
+        since = _aware(rec.get("stated_since"))
         try:
             r = c.memory_create(
                 "observation",
@@ -4592,7 +4651,11 @@ class ToolCtl:
                           "observation":
                           "user-stated personal fact, taught via the "
                           "REBAR facts tool"},
-                asserted_by="user")
+                asserted_by="user",
+                # a fact the owner dated began when they said it did: without
+                # this the store dated every fact from the moment it was taught,
+                # so a sentence that said 2019 answered nothing about 2020
+                **({"valid_from": since} if since else {}))
             mid = r.get("id") if isinstance(r, dict) else None
             if mid:
                 records = self._load(tool)
@@ -9183,6 +9246,25 @@ class ToolCtl:
                                     "(source: %s); confirm to update to %s"
                                     % (topic, old.get("value", ""),
                                        old.get("source", ""), fields["value"])}
+            since = self.stated_since(ident_text) if tool == "facts" else None
+            if since:
+                # the sentence says when the fact began, and the record has to
+                # carry that before the confirm gate answers: a confirmation is a
+                # second turn, and the words that said 2019 are gone by then
+                fields["_stated_since"] = since
+                # the date is the window and not the value. Kept in both, the
+                # value reads back as "montevideo since 2019", which is a fact
+                # whose wording changes when it is said again and which says the
+                # same thing twice: the window already carries the date
+                value = fields.get("value")
+                if isinstance(value, str):
+                    m2 = STATED_SINCE_RE.search(value.lower())
+                    if m2:
+                        kept = " ".join(
+                            (value[:m2.start()] + value[m2.end():]).split()
+                        ).strip(" ,;.'\"-")
+                        if kept:
+                            fields["value"] = kept
             if t.get("confirm_create"):
                 self.pending = {"action": "create", "tool": tool, "changes": fields}
                 return {"status": "pending_confirm", "tool": tool, "action": "create"}
