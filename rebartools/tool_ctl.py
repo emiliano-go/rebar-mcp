@@ -7688,6 +7688,133 @@ class ToolCtl:
                     else "no alias for '%s'" % q}
         return None
 
+    # Where a request stops being a verb phrase and starts being arguments, so
+    # that a second request in the same sentence can inherit the first one's
+    # verb instead of arriving as a fragment.
+    _CLAUSE_HEADS = (" with ", " to ", " on ", " at ", " for ", " in ",
+                     " about ", " every ", " from ")
+    # A second request that leans on the first one instead of repeating it.
+    _ELLIPSIS = ("another ", "a second ", "a third ", "one ", "also ", "then ")
+
+    def _question_shaped(self, text):
+        """The same test _handle_turn uses, so the two cannot disagree."""
+        tq = (text or "").strip()
+        return bool(tq) and (tq.endswith("?") or re.match(
+            r"^(?:who|what|when|where|which|why|how|whose)\b", tq.lower()))
+
+    def _clause_head(self, left):
+        """The part of a request that the next one may inherit.
+
+        "schedule a meeting with isla on friday at 3pm" gives "schedule a
+        meeting", so "and another with ravi on monday at 10am" becomes a request
+        whose arguments belong to it rather than a fragment with no verb.
+        """
+        low = " %s " % (left or "").strip().lower()
+        cut = len(low)
+        for anchor in self._CLAUSE_HEADS:
+            at = low.find(anchor)
+            if at >= 0:
+                cut = min(cut, at)
+        return (left or "").strip()[:cut].strip() or (left or "").strip()
+
+    def _tool_verbs(self, name):
+        """The verbs a tool declares, read from its own phrasings.
+
+        Each tool says how its actions are asked for - "schedule a meeting with
+        {who}", "add {item} to my shopping list" - so the leading word of each
+        template is a verb that tool answers to. Deriving the set here is the
+        difference between reading the contract and hardcoding a verb list that
+        drifts away from it, and a tool that declares no phrasing gets an empty
+        set, which means "never split for this tool" rather than "split freely".
+        """
+        out = set()
+        for template, _slots in (self.tools.get(name) or {}).get("phrasing") or ():
+            first = (template or "").strip().split()
+            if first and "{" not in first[0]:
+                out.add(first[0].lower())
+        return out
+
+    def _split_commands(self, text):
+        """Two requests in one sentence, as two sentences - or this one.
+
+        This exists because the two used to become one record stitched from
+        both halves: "schedule a meeting with isla on friday at 3pm and another
+        with ravi on monday at 10am" stored isla on monday at 3pm, a meeting
+        nobody asked for, and dropped ravi and 10am entirely. Losing half a
+        request in silence is the failure this product exists not to have.
+
+        The word "and" does not decide. The router does: both halves must reach
+        the same tool before either is written, which is what keeps "add milk
+        and eggs to my shopping list" one request with two items and "when is my
+        meeting with Nina and Leo" one question about one joint record. A
+        question is never split whatever it contains.
+        """
+        text = (text or "").strip()
+        if not text or self._question_shaped(text):
+            return [text]
+        at = text.lower().find(" and ")
+        if at < 0:
+            return [text]
+        left, right = text[:at].strip(), text[at + 5:].strip()
+        if not left or not right:
+            return [text]
+        low_right = right.lower()
+        for word in self._ELLIPSIS:
+            if low_right.startswith(word):
+                rest = right[len(word):].strip()
+                if rest:
+                    right = ("%s %s" % (self._clause_head(left), rest)).strip()
+                break
+        if not re.search(r"[a-z]", right.lower()):
+            return [text]
+        with self._lock:
+            want = self.route(text)
+            if want is None or self.route(right) != want:
+                return [text]
+            verbs = self._tool_verbs(want)
+        head = (right.split() or [""])[0].lower()
+        if head not in verbs:
+            # "add milk and eggs to my shopping list" is one request with two
+            # items: the half after the "and" carries no verb of its own, so it
+            # is a list inside the first request rather than a request. Only a
+            # half that starts with a verb this tool declares - or one that
+            # inherited the first half's verb, above - is written separately.
+            return [text]
+        return [left, right]
+
+    def _handle_parts(self, clauses, files=None, on_event=None):
+        """Several requests in one turn, each answered and checked on its own.
+
+        The halves are handled separately so each carries its own evidence and
+        its own verification: one answer stitched together from two records
+        could be checked against neither, which is how the chimera got written.
+        The aggregate therefore claims only what happened to the turn - how many
+        requests there were and how many were served - because anything stronger
+        would be a claim nobody verified.
+        """
+        parts = []
+        for index, clause in enumerate(clauses):
+            # only the first request may consume the uploads: a file belongs to
+            # the sentence that named it, and a second clause that never
+            # mentioned one must not file it twice
+            parts.append(self.handle(clause, files=files if index == 0 else None,
+                                     on_event=on_event))
+        served = [p for p in parts if (p or {}).get("status") == "done"]
+        records = []
+        for part in parts:
+            records.extend((part or {}).get("records") or [])
+        failed = [p for p in parts if (p or {}).get("status") != "done"]
+        return {
+            "status": "done" if not failed else
+                      ((failed[0] or {}).get("status") or "abstain"),
+            "tool": (parts[0] or {}).get("tool"),
+            "tools": [(p or {}).get("tool") for p in parts],
+            "records": records,
+            "parts": parts,
+            "note": "%d requests in one turn, %d served"
+                    % (len(parts), len(served)),
+        }
+
     def handle(self, text, files=None, on_event=None):
         """One choke point, so no answer reaches a caller bare.
 
@@ -7697,6 +7824,9 @@ class ToolCtl:
         an answer that failed its own check would be a citation for something
         refused.
         """
+        clauses = self._split_commands(text)
+        if len(clauses) > 1:
+            return self._handle_parts(clauses, files=files, on_event=on_event)
         r = self._with_evidence(self._verify(
             self._handle_turn(text, files=files, on_event=on_event)))
         # a question the owner has already corrected says so, wherever it was
