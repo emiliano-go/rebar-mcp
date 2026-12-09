@@ -6989,7 +6989,9 @@ class ToolCtl:
                             % (", ".join(j["id"] for j in tgt),
                                "; ".join(self._jobs_desc(j) for j in tgt))}
         if JOBS_DIGEST_RE.search(s) and JOBS_SCHED_RE.search(s):
-            if len(self._jobs_get()) >= JOBS_MAX_PER_USER:
+            # standing jobs, not every record in the file: application records
+            # share the archive and could not be cancelled to make room
+            if len(self._jobs_standing()) >= JOBS_MAX_PER_USER:
                 return {"status": "abstain", "reason": "unsupported",
                         "detail": "job limit reached (%d) - cancel one "
                                   "first" % JOBS_MAX_PER_USER}
