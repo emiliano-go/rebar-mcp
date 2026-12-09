@@ -4369,10 +4369,11 @@ class ToolCtl:
                     who = fields.get("who")
                     rec[name_field] = "%s with %s" % (g, who) if who \
                         else g
-        if tool in SET_TOOLS and name_field and rec.get(name_field):
-            folded = self._fold_set(tool, records, rec, name_field)
-            if folded is not None:
-                return folded
+        # the dates go on before the fold, because a restated subject takes the
+        # fold path and a fold can only carry dates it was handed. Set after it,
+        # a restatement of a dated fact kept the replaced value's start date, and
+        # the store was then asked to open a successor in 2019 beside a
+        # predecessor it could only close today: both values true in between.
         # the moment a record became true is part of the record: without it a
         # correction cannot say when the old value stopped applying, and the
         # store could not answer "what was it before"
@@ -4382,6 +4383,10 @@ class ToolCtl:
             # "since 2019" names a window that opened before this conversation,
             # and the mirror needs that edge to answer a question about 2019
             rec["stated_since"] = stated
+        if tool in SET_TOOLS and name_field and rec.get(name_field):
+            folded = self._fold_set(tool, records, rec, name_field)
+            if folded is not None:
+                return folded
         self._derive_relations(tool, rec)
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)
@@ -4417,6 +4422,16 @@ class ToolCtl:
         list the gate cannot tell apart when it asks which one you meant. Only
         fields the caller actually supplied can change, so restating an item
         never clears a flag set earlier.
+
+        A fold that changes a value is a correction, and it keeps the same
+        bookkeeping an edit does: the replaced value moves into the history list
+        with the window it held, the row's written stamp moves to now, and the
+        start date comes from the sentence that supplied the value or from
+        nowhere at all. Skipping that was how restating a dated fact produced a
+        successor opening in 2019 beside a predecessor that could only be closed
+        today - two values true for the years between - and left the mirror
+        without the old start it needs to close the window where the new one
+        opens.
         """
         for r in records:
             if not _same_subject(r.get(name_field), rec.get(name_field)):
@@ -4426,6 +4441,18 @@ class ToolCtl:
                     and r.get(k) != v}
             if grew:
                 before = dict(r)
+                if "value" in grew:
+                    now = _now_stamp()
+                    was = list(r.get("was") or [])
+                    was.append({"at": now, "valid_from": r.get("valid_from"),
+                                "since": r.get("stated_since"),
+                                "changed": {"value": r.get("value")}})
+                    r["was"] = was
+                    r["valid_from"] = now
+                    if not rec.get("stated_since"):
+                        # said now, and the sentence named no date: the value did
+                        # not begin in the year the value it replaces began
+                        r.pop("stated_since", None)
                 r.update(grew)
                 self._save(tool, records)
                 self._journal(tool, "edit", before, r)
