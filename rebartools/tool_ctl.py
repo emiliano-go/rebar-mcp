@@ -5103,18 +5103,23 @@ class ToolCtl:
         return {"status": "done", "tool": "facts", "action": "query",
                 "records": hits, "source": "fact-rescue"}
 
-    def _documentary_answer(self, text):
-        """The section of a document this install read, if the question is about it.
+    def _recalled_answer(self, text, tags, source):
+        """A memory the install wrote, if the question is about it.
 
-        Documentary memory has kept one memory per declared section since the ingest
-        writer landed, carrying the file, the section path and the byte range it was
-        read from, and nothing read it back: a question a document answers abstained
-        as if the document were not there. The rule is strict on purpose - every
-        content word of the question has to appear in the section - because free-text
-        recall returns whatever ranked highest, and the top section of an unrelated
-        manual is a wrong answer with a citation attached, which is worse than the
-        refusal it replaced. A question mixing two documents' vocabulary declines
-        here rather than picking one of them.
+        Both non-record systems end here. Documentary memory has kept one memory per
+        declared section since the ingest writer landed, with the file, the section
+        path and the byte range on it; procedural memory has kept the labelling rules
+        the owner settled, which say what to do rather than what is true. Neither was
+        readable: a question either one answers abstained as if the memory were not in
+        the store, so both were write-only from the product's point of view.
+
+        The rule is strict on purpose - every content word of the question has to
+        appear in the memory - because free-text recall returns whatever ranked
+        highest, and the top section of an unrelated manual, or the wrong labelling
+        rule, is a wrong answer with a citation attached, which is worse than the
+        refusal it replaced. It is a vocabulary match and not comprehension: a
+        paraphrase sharing no content word declines, and so does a question naming a
+        label the store never learned, even though the rule's own words match it.
         """
         c = self._totem()
         if c is None:
@@ -5124,8 +5129,8 @@ class ToolCtl:
         if len(words) < 2:
             return None
         try:
-            hits = c.memory_search(text, tags=["rebar", "memory:documentary"],
-                                   limit=10, require_all_tags=True)
+            hits = c.memory_search(text, tags=tags, limit=10,
+                                   require_all_tags=True)
         except Exception as e:
             sys.stderr.write("rebar documentary recall failed: %s\n" % e)
             return None
@@ -5138,16 +5143,20 @@ class ToolCtl:
             stated = str(h.get("statement") or "")
             return {
                 "status": "done",
-                "tool": "documents",
+                "tool": ("documents" if "memory:documentary" in tags
+                         else "procedures"),
                 "action": "query",
                 "answer": stated,
-                "source": "documentary memory",
+                "source": source,
                 "evidence": [{
-                    "tool": "documents",
+                    "tool": ("documents" if "memory:documentary" in tags
+                             else "procedures"),
                     "memory": h.get("id"),
                     "file": meta.get("file"),
                     "section": meta.get("section") or h.get("title"),
                     "anchor": meta.get("anchor"),
+                    "label": meta.get("label"),
+                    "verdict": meta.get("verdict"),
                     "asserted_by": h.get("assertedBy") or "runtime",
                     "verified": "stored",
                     "digest": hashlib.sha1(stated.encode("utf-8")).hexdigest(),
@@ -9335,7 +9344,10 @@ class ToolCtl:
             # nothing had ever asked it. Tried before the abstain and before the
             # decoder, because this is a read with a citation attached and not a
             # repair of anything.
-            doc = self._documentary_answer(text)
+            doc = (self._recalled_answer(text, ["rebar", "memory:documentary"],
+                                         "documentary memory")
+                   or self._recalled_answer(text, ["rebar", "memory:procedural"],
+                                            "procedural memory"))
             if doc is not None:
                 return doc
             r = {"status": "abstain", "reason": "no_tool"}
