@@ -6848,6 +6848,21 @@ class ToolCtl:
                 self._jobs_cache = json.load(open(self._jobs_path()))
         return self._jobs_cache
 
+    def _jobs_standing(self):
+        """The records that are standing jobs, by the file's own rule.
+
+        `jobs.json` holds two shapes: standing jobs this engine created, and
+        job-APPLICATION records owned by the jobs tool, which carry a title and
+        nothing else. A standing job is exactly a record that carries a
+        schedule. The list has always read the file that way and the tick did
+        not, so the tick read `job["schedule"]` off an application record and six
+        of them stopped every standing job, once a minute, as a log line that
+        named neither the cause nor the consequence (08/12/26). Two paths asking
+        the same question of the same file now ask it once.
+        """
+        return [j for j in self._jobs_get()
+                if isinstance(j, dict) and "schedule" in j]
+
     def _jobs_save(self):
         tmp = self._jobs_path() + ".tmp"
         with open(tmp, "w") as f:
@@ -6938,10 +6953,7 @@ class ToolCtl:
         # tool), not the standing-jobs model: application phrasing falls
         # through to normal routing
         if JOBS_LIST_RE.match(s) and not re.search(r"\bappl(?:y|ied|ies|ication\w*)\b", s):
-            # the jobs.json archive also holds job-APPLICATION records
-            # (title/applied, owned by the jobs tool); standing jobs are
-            # exactly the records that carry a schedule
-            jobs = [j for j in self._jobs_get() if "schedule" in j]
+            jobs = self._jobs_standing()
             if not jobs:
                 return {"status": "done", "tool": "jobs", "action": "query",
                         "records": [],
@@ -6956,7 +6968,9 @@ class ToolCtl:
                         for j in jobs)}
         if JOBS_CANCEL_RE.match(s):
             m = re.search(r"\b(j\d+)\b", s)
-            jobs = self._jobs_get()
+            # standing jobs only: an id that names a job-APPLICATION record is
+            # not a job to cancel, and reading its schedule would raise
+            jobs = self._jobs_standing()
             if not jobs:
                 return {"status": "abstain", "reason": "no_tool",
                         "detail": "no standing jobs to cancel"}
@@ -7135,18 +7149,22 @@ class ToolCtl:
         from datetime import datetime
         now = now or datetime.now()
         out = []
-        for job in list(self._jobs_get()):
+        for job in self._jobs_standing():
             if not job.get("enabled", True):
                 continue
-            if not self._job_due(job, now):
-                continue
-            rec = {"job": job["id"], "kind": job["kind"],
+            rec = {"job": job["id"], "kind": job.get("kind"),
                    "ts": now.isoformat(timespec="seconds")}
-            if not self._job_budget_ok(job, now):
-                rec["status"] = "budget_exhausted"
-                out.append(rec)
-                continue
             try:
+                # Inside the guard, because a scheduled record whose schedule
+                # is unusable is one failed job and not a dead scheduler: the
+                # due check used to sit outside it and one such record took
+                # every standing job with it.
+                if not self._job_due(job, now):
+                    continue
+                if not self._job_budget_ok(job, now):
+                    rec["status"] = "budget_exhausted"
+                    out.append(rec)
+                    continue
                 rec["file"] = self._job_deliver(
                     job, self._job_render(job, now), now)
                 rec["status"] = "done"
