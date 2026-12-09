@@ -6,6 +6,13 @@ a sentence nothing could place is never transmitted to a search engine to be
 answered with strangers' words. Both halves are gates here: what is kept, what
 is refused, and what is left alone.
 
+That promise holds in the language the person asks in. That it did not was found
+on 08/12/26: a Spanish question carries its "I" inside the verb, so a guard
+looking for "my" saw nothing personal in "cuanto gaste en total" and the
+question went out for a web answer. The gates now hold both languages, and hold
+a general question in each of them open, because a guard that refuses to search
+anything is not the same guard as one that refuses to search you.
+
 A credential in this shape is refused rather than kept, because the product says
 it does not store secrets and that promise should be true of "my locker code is
 4417" as much as of "my password is hunter2". A postal code is not a credential,
@@ -106,6 +113,36 @@ before = len(calls)
 ctl2.handle("who painted the ceiling of the sistine chapel")
 gate("control: an unplaceable question still may be searched",
      len(calls) > before, calls)
+
+# The same promise in the language the person asks in. Spanish carries its "I"
+# inside the verb, so a guard that looks for "my" saw nothing personal in
+# "cuanto gaste en total" and the question left for the search engine, which
+# answered it with strangers' words about metabolic rate. Both halves of the test
+# are needed, so a general Spanish question is still searched.
+before = len(calls)
+sp = ctl2.handle("cuanto gaste en total")
+gate("a Spanish question about the owner's own records is not searched",
+     len(calls) == before and sp.get("status") == "abstain",
+     (calls[before:], sp))
+gate("and it says why it was not looked up",
+     "web" in str(sp.get("note") or ""), sp.get("note"))
+
+before = len(calls)
+acc = ctl2.handle("\u00bfCu\u00e1nto gast\u00e9 en total?")
+gate("the accented spelling is the same question",
+     len(calls) == before and acc.get("status") == "abstain",
+     (calls[before:], acc))
+
+before = len(calls)
+mine = ctl2.handle("cual es el nombre de mi veterinario")
+gate("a Spanish possessive marks the same thing",
+     len(calls) == before and mine.get("status") == "abstain",
+     (calls[before:], mine))
+
+before = len(calls)
+ctl2.handle("quien pinto el techo de la capilla sixtina")
+gate("control: a general Spanish question is still searched",
+     len(calls) > before, calls[before:])
 
 print("STATEMENT-%s" % ("OK" if fails == 0 else "FAILED"))
 sys.exit(1 if fails else 0)

@@ -538,6 +538,31 @@ def slips_apart(a, b):
     return a[i:] == b[i + 1:]
 
 
+def _plain(text):
+    """The same letters without their accents, for matching either spelling.
+
+    A Spanish keyboard types "cuanto gasté"; a hurried one types "cuanto gaste".
+    A guard that recognises one spelling and not the other fails for exactly the
+    people it exists to protect.
+    """
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", text or "")
+                   if not unicodedata.combining(c))
+
+
+# A Spanish question carries its "I" in the verb or in a possessive: "cuanto
+# gaste en total" has no word for "I" anywhere in it. An interrogative plus one
+# of those names a question about the asker's own world, which is the one shape
+# the web fallback must never answer. Neither half alone is enough - "cuanto
+# mide la torre eiffel" is not a question about anyone's records.
+_ES_ASK = re.compile(r"\b(?:cuanto|cuanta|cuantos|cuantas|cuando|donde|que|"
+                     r"cual|cuales|quien|quienes|como)\b")
+_ES_MINE = re.compile(r"\b(?:mi|mis|mio|mia|mios|mias|nuestro|nuestra|"
+                      r"nuestros|nuestras|yo|conmigo)\b")
+_ES_DID = re.compile(r"\b(?:gaste|compre|pague|anote|guarde|tome|pedi|pido|"
+                     r"debo|tengo|tuve|recibi|envie)\b")
+
+
 def could_be_a_slip(word, tool, spec, cands=()):
     """Whether a word the store could not place is a misspelling of its own.
 
@@ -6183,16 +6208,29 @@ class ToolCtl:
         take": the answer can only come from the user's own store, so a web
         result is never an acceptable source for it. A miss on one of these
         is an honest abstain, not a reason to go looking on the internet.
+
+        The rule has to hold in the language the person asks in, and until
+        08/12/26 this guard only spoke English. "cuanto gaste en total" has no
+        word for "I" anywhere in it, so nothing here matched, and the question
+        left for the open web, which answered it with strangers' words about
+        metabolic rate under citations that made them look like an answer to the
+        question asked. Spanish puts the person inside the verb, so the test is
+        an interrogative plus either a possessive or a first-person verb, and
+        both halves are needed: "cuanto mide la torre eiffel" is nobody's record.
         """
         low = re.sub(r"\s+", " ", (text or "").lower()).strip()
-        if not re.search(r"\b(?:my|our|mine|ours)\b", low):
-            return False
-        if re.match(r"^(?:what|who|where|when|which|whose)"
-                    r"(?:'s|\s+(?:is|are|was|were))\b", low):
-            return True
-        if re.match(r"^how (?:many|much)\b[^?]*\b(?:do|does|did|have)\b", low):
-            return True
-        if re.match(r"^(?:show|list|tell) (?:me )?(?:my|our)\b", low):
+        flat = _plain(low)
+        if re.search(r"\b(?:my|our|mine|ours)\b", flat):
+            if re.match(r"^(?:what|who|where|when|which|whose)"
+                        r"(?:'s|\s+(?:is|are|was|were))\b", flat):
+                return True
+            if re.match(r"^how (?:many|much)\b[^?]*\b(?:do|does|did|have)\b",
+                        flat):
+                return True
+            if re.match(r"^(?:show|list|tell) (?:me )?(?:my|our)\b", flat):
+                return True
+        if _ES_ASK.search(flat) and (_ES_MINE.search(flat)
+                                     or _ES_DID.search(flat)):
             return True
         return False
 
