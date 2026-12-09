@@ -229,6 +229,14 @@ def qualifier_word(text):
 TOPIC_TAIL_WORDS = {"fact", "facts", "info", "information", "record",
                     "records", "note", "notes", "detail", "details", "value"}
 
+# Words that begin the value rather than continue the subject. "update my wifi
+# to net7" names wifi and then says what to change it to, so the phrase's subject
+# is the word before "to". Reading the last word instead asked the store for a
+# record titled net7, and an edit of a fact that plainly existed refused as
+# nonexistent (measured wrong on 08/12/26). Locative words are deliberately not
+# here: "my office kitchen on the third floor" is still about the kitchen.
+POSSESSIVE_STOP_WORDS = {"to", "as", "is", "are", "was", "were", "be", "equals"}
+
 # Words that name an aspect of a thing rather than the thing: "my sister's name"
 # asks about the sister and calls the name the aspect wanted, and without the
 # apostrophe the same word can sit straight after the subject ("my sister name").
@@ -265,6 +273,9 @@ def possessive_tail(text):
         return owns.group(1)
     words = [w for w in re.findall(r"[a-z0-9]+", phrase)
              if w not in TOPIC_TAIL_WORDS]
+    stop = [i for i, w in enumerate(words) if w in POSSESSIVE_STOP_WORDS]
+    if stop:
+        words = words[:stop[0]]
     if not words:
         return None
     if len(words) > 1 and words[-1] in ASPECT_WORDS:
