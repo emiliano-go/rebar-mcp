@@ -100,6 +100,44 @@ gate("and an unrelated question is refused rather than given the nearest section
 one = ctl.handle("tides")
 gate("a one-word question is not enough to reach a section",
      one.get("status") == "abstain", (one.get("status"), one.get("reason")))
+# 4. a question whose words also name a tool: the strict memory hit wins.
+# "password for the harbour accounts" routes to the crm tool by keyword, and
+# the route used to win by order alone, so the document stating the password
+# was never reached. The owner's own routing correction still outranks memory
+# (it is checked before this), and imperatives never qualify.
+client.memory_create(
+    "observation", "Accounts > Passwords",
+    "Accounts > Passwords. The password for the harbour accounts is lantern-4417.",
+    ["rebar", "memory:documentary", "doc:accounts.md", "section:passwords"],
+    metadata={"rebar": True, "rebar_user": "probe", "kind": "documentary",
+              "file": "accounts.md", "section": "Accounts > Passwords",
+              "anchor": [0, 80], "chars": 80,
+              "observation": "a section of a document the owner ingested"},
+    asserted_by="runtime")
+routed = ctl.route("what is the password for the harbour accounts")
+pw = ctl.handle("what is the password for the harbour accounts")
+gate("a strict memory hit outranks a keyword route for a question",
+     routed is not None and pw.get("status") == "done"
+     and "lantern-4417" in str(pw.get("answer") or "")
+     and pw.get("source") == "documentary memory",
+     (routed, pw.get("status"), pw.get("source")))
+
+# ...but an imperative still reaches its tool, even when a document contains
+# the very words of the command.
+client.memory_create(
+    "observation", "Shopping > List",
+    "Shopping > List. Add milk to my shopping list today.",
+    ["rebar", "memory:documentary", "doc:shopping.md", "section:list"],
+    metadata={"rebar": True, "rebar_user": "probe", "kind": "documentary",
+              "file": "shopping.md", "section": "Shopping > List",
+              "anchor": [0, 50], "chars": 50,
+              "observation": "a section of a document the owner ingested"},
+    asserted_by="runtime")
+imp = ctl.handle("add milk to my shopping list")
+gate("an imperative is never answered from memory instead of its tool",
+     imp.get("source") != "documentary memory" and imp.get("status") == "done",
+     (imp.get("status"), imp.get("source"), imp.get("reason")))
+
 empty, _ = scratch()
 nothing = empty.handle("what is the tidal range at the north quay")
 gate("an install with no documents read refuses the same question",

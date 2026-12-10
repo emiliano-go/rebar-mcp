@@ -9337,6 +9337,24 @@ class ToolCtl:
         # classified once here, and only ever fills a route nothing else took
         # or promotes that same store's own create below.
         _stmt = self._personal_statement(text)
+        # A strict memory hit outranks a keyword route for questions only. The
+        # readers below refuse unless every content word of the question is in
+        # the stored statement, so the hit is a citation rather than a guess;
+        # but a tool name spoken in the question ("password for the harbour
+        # accounts" routes to crm) used to win by order alone, and the answer
+        # sitting in a document was never reached. Two guards keep this from
+        # becoming a hijack: an owner's own routing correction still outranks
+        # memory, and only question-shaped text qualifies - an imperative
+        # ("add milk to my shopping list") always reaches its tool.
+        if not self._route_correction and (
+                QUESTION_SHAPE.search(low)
+                or any(low.startswith(v) for v in QUERY_VERBS)):
+            doc = (self._recalled_answer(text, ["rebar", "memory:documentary"],
+                                         "documentary memory")
+                   or self._recalled_answer(text, ["rebar", "memory:procedural"],
+                                            "procedural memory"))
+            if doc is not None:
+                return doc
         tool = ((self._route_correction or {}).get("tool")
                 or self.route(text) or _stmt)
         if tool is None:
