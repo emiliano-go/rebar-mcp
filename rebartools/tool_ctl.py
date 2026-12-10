@@ -1854,6 +1854,7 @@ class ToolCtl:
         self.docs = None        # loaded document archive (see docs layer)
         self.databases = db_tool.DatabaseLayer(self.data)
         self._research_run = None  # tests inject a fake research loop
+        self._last_export = None   # last list answer a download can replay
         self._docs_note = None  # last docs abstain reason, for the no_tool note
         self._docs_last = None  # last docs-answered question, for depth follow-ups
         self._docs_topic = None  # bare subject of that question, for "diagram it"
@@ -6380,6 +6381,13 @@ class ToolCtl:
                 return {"status": "abstain", "reason": "no_database",
                         "detail": "connect which file? Say: connect "
                                   "database <path-to-sqlite-file>"}
+            if not os.path.exists(os.path.expanduser(path)):
+                for cand in (os.path.join(self.data, path),
+                             os.path.join(self.data, "docs",
+                                          os.path.basename(path))):
+                    if os.path.exists(cand):
+                        path = cand
+                        break
             mname = re.search(r"\bas\s+([a-z0-9_-]+)\s*$", low)
             ok, note = self.policy.allowed(self.user, {
                 "kind": "databases", "tool": "databases",
@@ -6410,6 +6418,27 @@ class ToolCtl:
                                         for n in layer.names()),
                     "evidence": [{"tool": "databases",
                                   "databases": layer.names()}]}
+        dlm = re.match(r"(?:download|export|send(?: me)?|give me)?\s*"
+                       r"(?:the\s+)?(?:last\s+(?:list|result|answer)\s+)?"
+                       r"(?:as\s+)?(csv|xlsx)\b", low) \
+            or re.match(r"^(csv|xlsx)\s*$", low)
+        yes = low.strip().strip(".!") in ("yes", "yeah", "yep", "sure",
+                                          "ok", "okay", "please", "go ahead")
+        if dlm or yes:
+            if not getattr(self, "_last_export", None):
+                if dlm:
+                    return {"status": "abstain", "reason": "no_record",
+                            "detail": "nothing to export yet: ask for a "
+                                      "list first, then ask for the file"}
+                return None
+            fmts = [dlm.group(1)] if dlm else ["csv", "xlsx"]
+            files = [self._write_export(f) for f in fmts]
+            return {"status": "done", "tool": "databases",
+                    "answer": "Here is the file: %s"
+                              % ", ".join(f["path"] for f in files),
+                    "downloads": files,
+                    "evidence": [{"tool": "databases", "kind": "export",
+                                  "downloads": files}]}
         if not layer.names():
             return None
         dbish = bool(re.search(r"\bdatabase\b|\btable\b", low)) \
@@ -6431,8 +6460,40 @@ class ToolCtl:
         if got.get("status") == "done" or intent \
                 or got.get("reason") in ("read_only", "no_rows", "no_record"):
             got.setdefault("tool", "databases")
+            exp = got.pop("export", None)
+            if exp:
+                self._last_export = exp
+                fmt_req = re.search(r"\b(csv|xlsx)\b", low)
+                if fmt_req:
+                    got["downloads"] = [self._write_export(fmt_req.group(1))]
+                else:
+                    got["export_offer"] = True
+                    if "Want a CSV or XLSX?" not in got["answer"]:
+                        got["answer"] += "\nWant a CSV or XLSX?"
             return got
         return None
+
+    def _write_export(self, fmt):
+        """Materialise the last list answer as a downloadable file."""
+        import csv as _csv
+        exp = self._last_export or {}
+        slug = re.sub(r"[^a-z0-9]+", "-",
+                      str(exp.get("title") or "export").lower()).strip("-")
+        slug = slug[:60] or "export"
+        edir = os.path.join(self.data, "exports")
+        os.makedirs(edir, exist_ok=True)
+        path = os.path.join(edir, "%s.%s" % (slug, fmt))
+        if fmt == "xlsx":
+            db_tool.write_xlsx(path, exp.get("headers") or [],
+                               exp.get("rows") or [])
+        else:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                w = _csv.writer(fh)
+                if exp.get("headers"):
+                    w.writerow(exp["headers"])
+                w.writerows(exp.get("rows") or [])
+        return {"format": fmt, "path": path,
+                "label": "Download %s" % fmt.upper()}
 
     def _database_intent(self, low):
         """Looks like a question over connected data, before parsing it."""
@@ -9288,6 +9349,18 @@ class ToolCtl:
             # has not accepted; "its" refers to the subject actually
             # discussed (_docs_topic), which _docs_answer resolves.
             self.docs_cta = None
+
+        # a bare "yes" after a list offer means the file: both formats are
+        # generated and handed back as downloads. Checked before the
+        # nothing-pending abstain below, which would otherwise eat it.
+        if pure_confirm(text) and getattr(self, "_last_export", None):
+            files = [self._write_export(f) for f in ("csv", "xlsx")]
+            return {"status": "done", "tool": "databases",
+                    "answer": "Here is the file: %s"
+                              % ", ".join(f["path"] for f in files),
+                    "downloads": files,
+                    "evidence": [{"tool": "databases", "kind": "export",
+                                  "downloads": files}]}
 
         # a bare confirm with no gate outstanding is a named abstain;
         # sentences that merely contain confirm words route normally

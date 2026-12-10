@@ -214,5 +214,117 @@ gate("a page is 500 words when the length is asked for in pages",
      and ev4.get("topics") == ["tide clocks"],
      (rep4.get("status"), ev4.get("target_words"), ev4.get("topics")))
 
+# --- business math over the same book ---------------------------------------
+avg = ctl.handle("average sales by client in the third quarter")
+gate("average sales by client in Q3: Globex 900, Acme 250",
+     avg.get("status") == "done" and "Globex: 900" in avg.get("answer", "")
+     and "Acme: 250" in avg.get("answer", ""), avg.get("answer"))
+
+cnt = ctl.handle("how many sales by client in the third quarter")
+gate("count of sales by client in Q3: Acme 2, Beta 1, Globex 1",
+     cnt.get("status") == "done" and "Acme: 2" in cnt.get("answer", "")
+     and "Globex: 1" in cnt.get("answer", ""), cnt.get("answer"))
+
+tot = ctl.handle("total sales in the third quarter")
+gate("total sales in Q3 with no dimension named: 1750",
+     tot.get("status") == "done" and "1750" in tot.get("answer", ""),
+     tot.get("answer"))
+
+shr = ctl.handle("what share of sales in the third quarter did Globex have")
+gate("Globex share of Q3 sales is 51.4 percent",
+     shr.get("status") == "done" and "51.4%" in shr.get("answer", ""),
+     shr.get("answer"))
+
+gro = ctl.handle("sales growth by client from second quarter to "
+                 "third quarter")
+gate("growth Q2->Q3 by client: Acme +400.0%, Globex +157.1%",
+     gro.get("status") == "done" and "+400.0%" in gro.get("answer", "")
+     and "+157.1%" in gro.get("answer", ""), gro.get("answer"))
+
+big = ctl.handle("which client had the largest single sale in the "
+                 "third quarter")
+gate("largest single sale names the row, not an aggregate",
+     big.get("status") == "done" and "900" in big.get("answer", "")
+     and "2026-07-21" in big.get("answer", ""), big.get("answer"))
+
+empty_q = ctl.handle("which client had more sales in the third quarter "
+                     "of 1999")
+gate("a period with no rows refuses as no_rows, not as a zero total",
+     empty_q.get("status") == "abstain"
+     and empty_q.get("reason") == "no_rows",
+     (empty_q.get("status"), empty_q.get("reason")))
+
+# --- top-N lists, the CSV/XLSX offer, and the download buttons --------------
+top = ctl.handle("give me the top 2 clients by sales in the third quarter")
+gate("top-2 clients list ends with the CSV/XLSX offer",
+     top.get("status") == "done" and "Globex" in top.get("answer", "")
+     and "Want a CSV or XLSX?" in top.get("answer", "")
+     and top.get("export_offer") is True,
+     top.get("answer"))
+
+dl = ctl.handle("download the last list as csv")
+files = dl.get("downloads") or []
+body = open(files[0]["path"]).read() if files else ""
+gate("download-as-csv returns a download carrying the list",
+     dl.get("status") == "done" and len(files) == 1
+     and files[0].get("format") == "csv"
+     and os.path.exists(files[0].get("path") or "")
+     and "Globex" in body and "900" in body,
+     (dl.get("status"), files))
+
+grp2 = ctl.handle("how much sales by product in the second quarter")
+yes = ctl.handle("yes")
+yfiles = yes.get("downloads") or []
+gate("saying yes to the offer returns both formats",
+     yes.get("status") == "done" and len(yfiles) == 2
+     and {f.get("format") for f in yfiles} == {"csv", "xlsx"}
+     and all(os.path.exists(f.get("path") or "") for f in yfiles),
+     (yes.get("status"), yfiles))
+import zipfile as _zip
+xlsx_ok = False
+for f in yfiles:
+    if f.get("format") == "xlsx":
+        zf = _zip.ZipFile(f["path"])
+        xlsx_ok = zf.testzip() is None and \
+            "xl/worksheets/sheet1.xml" in zf.namelist() and \
+            "widget" in zf.read("xl/worksheets/sheet1.xml").decode()
+gate("and the xlsx is a real workbook a reader can open", xlsx_ok)
+
+direct = ctl.handle("how much sales by client in the first quarter as xlsx")
+dfiles = direct.get("downloads") or []
+gate("asking for the format in the question attaches it immediately",
+     direct.get("status") == "done" and len(dfiles) == 1
+     and dfiles[0].get("format") == "xlsx"
+     and os.path.exists(dfiles[0].get("path") or ""), direct.get("downloads"))
+
+sys.path.insert(0, os.path.join(ROOT, "..", "rebar", "tool_system"))
+import rebar_api  # noqa: E402
+ui_dl = rebar_api.ui_metadata(
+    {"status": "done", "downloads": [{"format": "csv", "path": "/tmp/x.csv",
+                                      "label": "Download CSV"}]})
+gate("the API renders a download affordance for the file",
+     any(u.get("kind") == "download" and u.get("path") == "/tmp/x.csv"
+         for u in ui_dl), ui_dl)
+ui_offer = rebar_api.ui_metadata({"status": "done", "export_offer": True})
+sends = [u.get("send") for u in ui_offer if u.get("kind") == "button"]
+gate("and CSV/XLSX buttons whose sends replay as commands",
+     "download the last list as csv" in sends
+     and "download the last list as xlsx" in sends, sends)
+
+# --- a CSV file connects like a database -------------------------------------
+import csv as _csv
+csvpath = os.path.join(tempfile.mkdtemp(prefix="salescsv_"), "book.csv")
+with open(csvpath, "w", newline="") as fh:
+    w = _csv.writer(fh)
+    w.writerow(["client", "product", "region", "amount", "sale_date"])
+    w.writerows(ROWS)
+fctl = scratch()
+fc = fctl.handle("connect database %s" % csvpath)
+fq = fctl.handle("which client had more sales in the third quarter")
+gate("a CSV file connects and answers the same question",
+     fc.get("status") == "done" and fq.get("status") == "done"
+     and "Globex" in fq.get("answer", "") and "900" in fq.get("answer", ""),
+     (fc.get("status"), fq.get("answer")))
+
 print("RESEARCH-DB-DONE fails=%d" % fails)
 sys.exit(0 if fails == 0 else 1)

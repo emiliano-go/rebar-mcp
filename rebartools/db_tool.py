@@ -17,10 +17,12 @@ Questions this layer answers deterministically:
 A question it cannot map to declared roles is refused naming what is
 declared, never guessed at the nearest column.
 """
+import csv as csvmod
 import json
 import os
 import re
 import sqlite3
+import zipfile
 
 WRITE_RE = re.compile(r"\b(delete|drop|update|insert|alter|truncate|"
                       r"create\s+table|replace\s+into)\b", re.I)
@@ -88,6 +90,7 @@ class DatabaseLayer:
 
     def __init__(self, data_dir):
         self.dir = data_dir
+        self.data_dir = data_dir
         self.file = os.path.join(data_dir, "databases.json")
         self.dbs = {}
         if os.path.exists(self.file):
@@ -101,10 +104,77 @@ class DatabaseLayer:
         with open(self.file, "w", encoding="utf-8") as fh:
             json.dump(self.dbs, fh, indent=1, sort_keys=True)
 
+    def connect_csv(self, path, name=None):
+        """Import a CSV file as a table in a generated sqlite database.
+
+        The owner's data arrives as files as often as databases; connecting
+        either should land in the same manifest. Column roles are inferred
+        from the values (ISO dates are dates, all-numeric columns are
+        measures, the rest dimensions) and stored like any other manifest,
+        so the question engine never treats a file differently.
+        """
+        name = name or os.path.splitext(os.path.basename(path))[0]
+        safe = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "data"
+        idir = os.path.join(self.data_dir, "dbimports")
+        os.makedirs(idir, exist_ok=True)
+        dbpath = os.path.join(idir, safe + ".db")
+        with open(path, newline="", encoding="utf-8", errors="replace") as fh:
+            rows = [r for r in csvmod.reader(fh) if r]
+        if len(rows) < 2:
+            return None, "%s has no data rows" % path
+        header = [re.sub(r"[^a-z0-9_]+", "_", h.strip().lower()).strip("_")
+                  or "col%d" % i for i, h in enumerate(rows[0])]
+        body = rows[1:]
+        roles, types = {}, {}
+        for j, col in enumerate(header):
+            vals = [r[j] for r in body if j < len(r) and r[j] != ""]
+            if vals and all(re.match(r"\d{4}-\d{2}-\d{2}", v) for v in vals):
+                roles[col] = "date"; types[col] = "TEXT"
+            elif vals and all(re.match(r"-?\d+(\.\d+)?$", v.strip())
+                              for v in vals):
+                roles[col] = "measure"
+                types[col] = "REAL" if any("." in v for v in vals) else "INTEGER"
+            else:
+                roles[col] = "dimension"; types[col] = "TEXT"
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.remove(dbpath + suffix)
+            except OSError:
+                pass
+        conn = sqlite3.connect(dbpath)
+        try:
+            conn.execute("CREATE TABLE %s (%s)" % (
+                _qident(safe),
+                ", ".join("%s %s" % (_qident(c), types[c]) for c in header)))
+            ph = ", ".join("?" * len(header))
+            conv = []
+            for r in body:
+                row = []
+                for j, col in enumerate(header):
+                    v = r[j] if j < len(r) else ""
+                    if types[col] == "INTEGER" and v != "":
+                        v = int(float(v))
+                    elif types[col] == "REAL" and v != "":
+                        v = float(v)
+                    row.append(v if v != "" else None)
+                conv.append(row)
+            conn.executemany("INSERT INTO %s VALUES (%s)"
+                             % (_qident(safe), ph), conv)
+            conn.commit()
+        finally:
+            conn.close()
+        self.dbs[safe] = {"path": dbpath,
+                          "tables": {safe: {"columns": roles}},
+                          "source_csv": path}
+        self._save()
+        return safe, None
+
     def connect(self, path, name=None):
         path = os.path.abspath(os.path.expanduser(path))
         if not os.path.exists(path):
             return None, "no file at %s" % path
+        if path.lower().endswith(".csv"):
+            return self.connect_csv(path, name)
         try:
             tables = introspect(path)
         except Exception as exc:
@@ -190,10 +260,49 @@ class DatabaseLayer:
             r"compare\s+(.+?)\s+(?:and\s+(.+?)\s+)?"
             r"(?:for\s+|in\s+)?(sales|revenue|amount|total|cost|quantity|qty)\b",
             low)
+        # business-math shape of the question, stated before any SQL exists
+        agg = "SUM"
+        if re.search(r"\b(average|mean|avg)\b", low):
+            agg = "AVG"
+        elif re.search(r"\bhow many\b", low):
+            agg = "COUNT"
+        topn = None
+        mt = re.search(r"\btop\s+(\d+)|(\d+)\s+top\b", low)
+        if mt:
+            topn = int(mt.group(1) or mt.group(2))
+        quarters = []
+        for mq in QUARTER_RE.finditer(low):
+            q = QNUM[mq.group(1)] if mq.group(1) else int(mq.group(2))
+            if q not in quarters:
+                quarters.append(q)
+        growth = len(quarters) >= 2 and bool(re.search(
+            r"\b(growth|change|vs|versus|compared|from)\b", low))
+        share = bool(re.search(r"\bshare\b", low))
+        single = bool(re.search(r"\bsingle\b|\blargest (sale|order|row)\b", low))
         candidates = []
         for dbname, db in self.dbs.items():
             for tname, table in db["tables"].items():
                 dims = self._find_role(low, table, "dimension")
+                if share and not dims and not compare:
+                    # "what share ... did Globex have" names a value, not the
+                    # column: the dimension is the declared one holding it.
+                    try:
+                        conn = sqlite3.connect(
+                            "file:%s?mode=ro" % db["path"], uri=True)
+                        try:
+                            for col, role in table["columns"].items():
+                                if role != "dimension":
+                                    continue
+                                vals = [str(v[0]) for v in conn.execute(
+                                    "SELECT DISTINCT %s FROM %s"
+                                    % (_qident(col), _qident(tname)))]
+                                if any(v.lower() in low for v in vals):
+                                    dims = [col]
+                                    break
+                        finally:
+                            conn.close()
+                    except Exception:
+                        dims = []
                 if compare and compare.group(2) and not dims:
                     # "compare Acme and Beta sales..." names values, not the
                     # column: the dimension is the declared one whose values
@@ -223,6 +332,10 @@ class DatabaseLayer:
                 if dims and meas and dates:
                     candidates.append((dbname, db, tname, table,
                                        dims[0], meas[0], dates[0]))
+                elif meas and dates and (measure_word or "total" in low) \
+                        and not re.search(r"\bwhich\s+[a-z]+", low):
+                    candidates.append((dbname, db, tname, table,
+                                       None, meas[0], dates[0]))
         if not candidates:
             declared = sorted({c for db in self.dbs.values()
                                  for t in db["tables"].values()
@@ -280,10 +393,97 @@ class DatabaseLayer:
                                       "table": tname, "dimension": dim,
                                       "measure": measure, "period": label,
                                       "sql": sql, "values": got}]}
-            sql = ("SELECT %s AS k, SUM(%s) AS v FROM %s%s "
+            if dim is None:
+                expr = "COUNT(*)" if agg == "COUNT" else \
+                    "%s(%s)" % (agg, _qident(measure))
+                sql = "SELECT %s AS v FROM %s%s" % (
+                    expr, _qident(tname), where_sql)
+                val = conn.execute(sql, params).fetchone()[0]
+                wa = measure_word or measure
+                word = {"SUM": "total", "AVG": "average",
+                        "COUNT": "count"}[agg]
+                answer = "%s %s%s: %s" % (
+                    word.capitalize(), wa,
+                    (" in " + label.lower()) if label else "", _fmt(val))
+                return {"status": "done", "answer": answer,
+                        "evidence": [{"tool": "databases", "database": dbname,
+                                      "table": tname, "dimension": None,
+                                      "measure": measure, "period": label,
+                                      "agg": agg, "sql": sql, "value": val}]}
+            if growth:
+                per_q = []
+                my = re.search(r"\b(19|20)\d{2}\b", low)
+                for q in quarters[:2]:
+                    lo, hi = (q - 1) * 3 + 1, q * 3
+                    wsql = (" WHERE CAST(strftime('%%m', %s) AS INTEGER) "
+                            "BETWEEN ? AND ?" % _qident(datecol))
+                    wparams = [lo, hi]
+                    if my:
+                        wsql += " AND CAST(strftime('%%Y', %s) AS INTEGER) = ?" \
+                            % _qident(datecol)
+                        wparams.append(int(my.group(0)))
+                    qsql = ("SELECT %s AS k, SUM(%s) AS v FROM %s%s GROUP BY %s"
+                            % (_qident(dim), _qident(measure),
+                               _qident(tname), wsql, _qident(dim)))
+                    per_q.append(("Q%d" % q,
+                                  {str(k): v for k, v in
+                                   conn.execute(qsql, wparams)}))
+                (la, da), (lb, db_) = per_q[0], per_q[1]
+                lines, grows = [], []
+                for k in sorted(set(da) | set(db_)):
+                    a, b = da.get(k, 0) or 0, db_.get(k, 0) or 0
+                    pct = ((b - a) / a * 100.0) if a else None
+                    grows.append([k, a, b, None if pct is None
+                                  else round(pct, 1)])
+                grows.sort(key=lambda r: (r[3] is None,
+                                          -(r[3] or 0)))
+                wa = measure_word or measure
+                answer = ("%s growth by %s from %s to %s:\n%s" % (
+                    wa.capitalize(), dim, la, lb,
+                    "\n".join("- %s: %s -> %s (%s)"
+                              % (k, _fmt(a), _fmt(b),
+                                 "new" if p is None else
+                                 ("%+.1f%%" % p))
+                              for k, a, b, p in grows)))
+                return {"status": "done", "answer": answer,
+                        "export": {"title": "%s growth by %s %s to %s"
+                                   % (wa, dim, la, lb),
+                                   "headers": [dim, la, lb,
+                                               "change_%"],
+                                   "rows": grows},
+                        "evidence": [{"tool": "databases",
+                                      "database": dbname, "table": tname,
+                                      "dimension": dim, "measure": measure,
+                                      "mode": "growth", "from": la, "to": lb,
+                                      "rows": grows}]}
+            if single:
+                sql = ("SELECT %s AS k, %s AS d, %s AS v FROM %s%s "
+                       "ORDER BY v DESC LIMIT 1"
+                       % (_qident(dim), _qident(datecol), _qident(measure),
+                          _qident(tname), where_sql))
+                hit = conn.execute(sql, params).fetchone()
+                if not hit:
+                    return {"status": "abstain", "reason": "no_rows",
+                            "detail": "no rows in %s%s match" % (
+                                tname, (" for " + label) if label else "")}
+                wa = measure_word or measure
+                answer = "The largest single %s%s is %s on %s: %s" % (
+                    wa, (" in " + label.lower()) if label else "",
+                    hit[0], hit[1], _fmt(hit[2]))
+                return {"status": "done", "answer": answer,
+                        "evidence": [{"tool": "databases", "database": dbname,
+                                      "table": tname, "dimension": dim,
+                                      "measure": measure, "period": label,
+                                      "mode": "single", "sql": sql,
+                                      "row": list(hit)}]}
+            expr = "COUNT(*)" if agg == "COUNT" else \
+                "%s(%s)" % (agg, _qident(measure))
+            sql = ("SELECT %s AS k, %s AS v FROM %s%s "
                    "GROUP BY %s ORDER BY v DESC"
-                   % (_qident(dim), _qident(measure), _qident(tname),
+                   % (_qident(dim), expr, _qident(tname),
                       where_sql, _qident(dim)))
+            if topn:
+                sql += " LIMIT %d" % int(topn)
             rows = [(str(k), v) for k, v in conn.execute(sql, params)]
         finally:
             conn.close()
@@ -294,24 +494,125 @@ class DatabaseLayer:
                         "" if not label else " that period")}
         when = (" in " + label.lower()) if label else ""
         wa = measure_word or measure
-        grouped = bool(re.search(r"\bby\s+%s\b" % re.escape(dim.lower()), low)) \
+        if share:
+            total = sum(v for _k, v in rows)
+            named = next((k for k, _v in rows if k.lower() in low), rows[0][0])
+            val = dict(rows)[named]
+            pct = (val / total * 100.0) if total else 0.0
+            answer = "%s had %.1f%% of %s%s (%s of %s)" % (
+                named, pct, wa, when, _fmt(val), _fmt(total))
+            return {"status": "done", "answer": answer,
+                    "evidence": [{"tool": "databases", "database": dbname,
+                                  "table": tname, "dimension": dim,
+                                  "measure": measure, "period": label,
+                                  "mode": "share", "sql": sql,
+                                  "key": named, "value": val,
+                                  "total": total, "pct": round(pct, 1)}]}
+        grouped = bool(topn) or agg != "SUM" \
+            or bool(re.search(r"\bby\s+%s\b" % re.escape(dim.lower()), low)) \
             or "how much" in low or "how many" in low
+        aggword = {"SUM": wa, "AVG": "average " + wa,
+                   "COUNT": "count"}[agg]
         if grouped:
-            answer = "%s by %s%s:\n%s" % (
-                wa.capitalize(), dim, when,
+            head = ("%s by %s%s" % (aggword.capitalize(), dim, when)) \
+                if not topn else ("Top %d %s by %s%s"
+                                  % (len(rows), dim, aggword, when))
+            answer = "%s:\n%s" % (
+                head,
                 "\n".join("- %s: %s" % (k, _fmt(v)) for k, v in rows))
+            export = {"title": head,
+                      "headers": [dim, aggword],
+                      "rows": [[k, v] for k, v in rows]}
         else:
             answer = "%s had the most %s%s: %s" % (
                 rows[0][0], wa, when, _fmt(rows[0][1]))
             if len(rows) > 1:
                 answer += " (next: %s %s)" % (rows[1][0], _fmt(rows[1][1]))
-        return {"status": "done", "answer": answer,
-                "evidence": [{"tool": "databases", "database": dbname,
-                              "table": tname, "dimension": dim,
-                              "measure": measure, "period": label,
-                              "sql": sql,
-                               "rows": [{"key": k, "value": v}
-                                        for k, v in rows]}]}
+            export = None
+        out = {"status": "done", "answer": answer,
+               "evidence": [{"tool": "databases", "database": dbname,
+                             "table": tname, "dimension": dim,
+                             "measure": measure, "period": label,
+                             "agg": agg, "sql": sql,
+                              "rows": [{"key": k, "value": v}
+                                       for k, v in rows]}]}
+        if export:
+            out["export"] = export
+        return out
+
+
+def _xml(s):
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def write_xlsx(path, headers, rows):
+    """A minimal valid .xlsx from the standard library alone.
+
+    One worksheet, inline strings for text and bare numbers for numerics -
+    enough for Excel, LibreOffice and every reader in between, without a
+    spreadsheet dependency in a product that otherwise runs on the stdlib.
+    """
+    def cell(ref, v):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return '<c r="%s"><v>%s</v></c>' % (ref, v)
+        return ('<c r="%s" t="inlineStr"><is><t>%s</t></is></c>'
+                % (ref, _xml(v)))
+
+    def colname(i):
+        s = ""
+        i += 1
+        while i:
+            i, r = divmod(i - 1, 26)
+            s = chr(65 + r) + s
+        return s
+
+    sheet_rows = []
+    for ri, row in enumerate([list(headers)] + [list(r) for r in rows], 1):
+        cells = "".join(cell("%s%d" % (colname(ci), ri), v)
+                        for ci, v in enumerate(row))
+        sheet_rows.append('<row r="%d">%s</row>' % (ri, cells))
+    sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             '<worksheet xmlns="http://schemas.openxmlformats.org/'
+             'spreadsheetml/2006/main"><sheetData>%s</sheetData>'
+             '</worksheet>' % "".join(sheet_rows))
+    parts = {
+        "[Content_Types].xml":
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/'
+            '2006/content-types"><Default Extension="rels" ContentType='
+            '"application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/'
+            'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType='
+            '"application/vnd.openxmlformats-officedocument.spreadsheetml.'
+            'worksheet+xml"/></Types>',
+        "_rels/.rels":
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships"><Relationship Id="rId1" Type='
+            '"http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/officeDocument" Target="xl/workbook.xml"/>'
+            '</Relationships>',
+        "xl/workbook.xml":
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/'
+            'spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.'
+            'org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" '
+            'sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels":
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships"><Relationship Id="rId1" Type='
+            '"http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '</Relationships>',
+        "xl/worksheets/sheet1.xml": sheet,
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, body in parts.items():
+            zf.writestr(name, body)
 
 
 def _fmt(v):
