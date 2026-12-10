@@ -3,13 +3,10 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rebar-mcp"
-version = "1.0.0"
-description = "The rebar record tools as an MCP server: fifteen tools, one validated text contract."
+name = "rebar-tools"
+version = "2.0.0"
+description = "REBAR tool declarations (registry + MCP manifest). The engine lives in the main rebar repository."
 requires-python = ">=3.9"
 
 [tool.setuptools]
-packages = ["rebartools"]
-
-[tool.setuptools.package-data]
-rebartools = ["tools_registry.json"]
+packages = []
