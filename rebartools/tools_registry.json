@@ -1351,9 +1351,8 @@
    },
    "phrasing": [
     [
-     "create an order for {title}",
+     "create an order for {title} customer {customer}",
      {
-      "customer": "for {v}",
       "amount": "amount {v}",
       "date": "on {v}"
      }
@@ -1420,7 +1419,7 @@
     [
      "create a quote for {title}",
      {
-      "contact": "for {v}",
+      "contact": "contact {v}",
       "amount": "amount {v}",
       "due": "due {v}"
      }
