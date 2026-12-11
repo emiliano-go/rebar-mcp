@@ -1296,6 +1296,517 @@
    ],
    "version": "1.0",
    "description": "Procedures and checklists, with the steps that carry them out."
+  },
+  {
+   "name": "orders",
+   "keywords": [
+    "order",
+    "orders",
+    "purchased"
+   ],
+   "strong_keywords": [
+    "order",
+    "orders"
+   ],
+   "archive": "orders.json",
+   "id_prefix": "o",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "customer": "person",
+    "amount": "money",
+    "date": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "laptop",
+     "monitor"
+    ],
+    "generic": [
+     "order"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create an order for {title}",
+     {
+      "customer": "for {v}",
+      "amount": "amount {v}",
+      "date": "on {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Purchase orders placed, with customer, amount and date."
+  },
+  {
+   "name": "quotes",
+   "keywords": [
+    "quote",
+    "quotes",
+    "estimate",
+    "quotation"
+   ],
+   "strong_keywords": [
+    "quote",
+    "quotes",
+    "estimate"
+   ],
+   "archive": "quotes.json",
+   "id_prefix": "q",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "contact": "person",
+    "amount": "money",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "website",
+     "roof"
+    ],
+    "generic": [
+     "quote"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create a quote for {title}",
+     {
+      "contact": "for {v}",
+      "amount": "amount {v}",
+      "due": "due {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Estimates sent, with client, amount and expiry; done once accepted."
+  },
+  {
+   "name": "payments",
+   "keywords": [
+    "payment",
+    "payments",
+    "received"
+   ],
+   "strong_keywords": [
+    "payment",
+    "payments"
+   ],
+   "archive": "payments.json",
+   "id_prefix": "y",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "amount": "money",
+    "date": "date",
+    "category": "value"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "invoice",
+     "retainer"
+    ],
+    "generic": [
+     "payment"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "record a payment for {title}",
+     {
+      "amount": "amount {v}",
+      "date": "on {v}",
+      "category": "category {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Money received and paid out, categorized."
+  },
+  {
+   "name": "projects",
+   "keywords": [
+    "project",
+    "projects",
+    "milestone"
+   ],
+   "strong_keywords": [
+    "project",
+    "projects"
+   ],
+   "archive": "projects.json",
+   "id_prefix": "h",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "owner": "person",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "website",
+     "launch"
+    ],
+    "generic": [
+     "project"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create a project called {title}",
+     {
+      "owner": "owner {v}",
+      "due": "due {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Projects with an owner and a deadline."
+  },
+  {
+   "name": "employees",
+   "keywords": [
+    "employee",
+    "employees",
+    "staff",
+    "hire"
+   ],
+   "strong_keywords": [
+    "employee",
+    "employees"
+   ],
+   "archive": "employees.json",
+   "id_prefix": "n",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "role": "value",
+    "start": "date",
+    "city": "place"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "ana",
+     "luis"
+    ],
+    "generic": [
+     "employee"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
+    ]
+   },
+   "phrasing": [
+    [
+     "create an employee {title} role {role}",
+     {
+      "start": "starting {v}",
+      "city": "in {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "People who work here, with their role and start date."
+  },
+  {
+   "name": "leave",
+   "keywords": [
+    "leave",
+    "holidays",
+    "pto"
+   ],
+   "strong_keywords": [
+    "leave",
+    "holidays"
+   ],
+   "archive": "leave.json",
+   "id_prefix": "l",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "date": "date",
+    "days": "number",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "ana",
+     "luis"
+    ],
+    "generic": [
+     "leave"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "book leave for {title}",
+     {
+      "date": "on {v}",
+      "days": "days {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Time off booked, with dates and length in days."
+  },
+  {
+   "name": "shipments",
+   "keywords": [
+    "shipment",
+    "shipments",
+    "parcel"
+   ],
+   "strong_keywords": [
+    "shipment",
+    "shipments"
+   ],
+   "archive": "shipments.json",
+   "id_prefix": "u",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "carrier": "value",
+    "date": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "laptop",
+     "monitor"
+    ],
+    "generic": [
+     "shipment"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create a shipment for {title}",
+     {
+      "carrier": "carrier {v}",
+      "date": "on {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Parcels sent, with carrier and date; done once delivered."
+  },
+  {
+   "name": "contracts",
+   "keywords": [
+    "contract",
+    "contracts",
+    "agreement"
+   ],
+   "strong_keywords": [
+    "contract",
+    "contracts"
+   ],
+   "archive": "contracts.json",
+   "id_prefix": "k",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "party": "person",
+    "amount": "money",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "acme",
+     "umbrella"
+    ],
+    "generic": [
+     "contract"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create a contract for {title}",
+     {
+      "party": "with {v}",
+      "amount": "amount {v}",
+      "due": "due {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Agreements signed, with the other party, value and expiry; done once signed."
   }
  ],
  "surfaces": {
