@@ -284,7 +284,8 @@
     ]
    ],
    "version": "1.0",
-   "description": "Items to buy, one line per item."
+   "description": "Items to buy, one line per item.",
+   "set_like": true
   },
   {
    "name": "contacts",
@@ -723,7 +724,8 @@
     ]
    ],
    "version": "1.0",
-   "description": "Books read or to read, with an optional due date."
+   "description": "Books read or to read, with an optional due date.",
+   "set_like": true
   },
   {
    "name": "meds",
@@ -1219,7 +1221,8 @@
     ]
    ],
    "version": "1.0",
-   "description": "Personal facts, one value per topic, corrected rather than overwritten."
+   "description": "Personal facts, one value per topic, corrected rather than overwritten.",
+   "set_like": true
   },
   {
    "name": "procedures",
