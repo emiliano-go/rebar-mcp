@@ -1805,6 +1805,198 @@
    ],
    "version": "1.0",
    "description": "Agreements signed, with the other party, value and expiry; done once signed."
+  },
+  {
+   "name": "assets",
+   "keywords": [
+    "asset",
+    "assets",
+    "equipment"
+   ],
+   "strong_keywords": [
+    "asset",
+    "assets",
+    "equipment"
+   ],
+   "archive": "assets.json",
+   "id_prefix": "x",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "location": "place",
+    "qty": "number",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "laptop",
+     "monitor"
+    ],
+    "generic": [
+     "asset"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create an asset called {title}",
+     {
+      "location": "in {v}",
+      "qty": "qty {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Equipment owned, where it lives and how many; done once disposed of."
+  },
+  {
+   "name": "campaigns",
+   "keywords": [
+    "campaign",
+    "campaigns",
+    "marketing"
+   ],
+   "strong_keywords": [
+    "campaign",
+    "campaigns"
+   ],
+   "archive": "campaigns.json",
+   "id_prefix": "z",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "audience": "value",
+    "date": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "spring",
+     "launch"
+    ],
+    "generic": [
+     "campaign"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create a campaign called {title}",
+     {
+      "audience": "audience {v}",
+      "date": "on {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Marketing sends, with audience and date; done once sent."
+  },
+  {
+   "name": "goals",
+   "keywords": [
+    "goal",
+    "goals",
+    "objective",
+    "objectives"
+   ],
+   "strong_keywords": [
+    "goal",
+    "goals",
+    "objective"
+   ],
+   "archive": "goals.json",
+   "id_prefix": "g2",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "owner": "person",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [],
+   "nouns": {
+    "specific": [
+     "revenue",
+     "growth"
+    ],
+    "generic": [
+     "goal"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "create a goal called {title}",
+     {
+      "owner": "owner {v}",
+      "due": "due {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Objectives with an owner and a deadline; done once met."
   }
  ],
  "surfaces": {
