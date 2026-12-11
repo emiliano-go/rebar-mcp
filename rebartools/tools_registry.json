@@ -1318,9 +1318,8 @@
    ],
    "fields": {
     "title": "keyword",
-    "customer": "person",
     "amount": "money",
-    "date": "date",
+    "due": "date",
     "done": "boolean"
    },
    "hard_fields": [],
@@ -1351,15 +1350,15 @@
    },
    "phrasing": [
     [
-     "create an order for {title} customer {customer}",
+     "create an order for {title}",
      {
       "amount": "amount {v}",
-      "date": "on {v}"
+      "due": "due {v}"
      }
     ]
    ],
    "version": "1.0",
-   "description": "Purchase orders placed, with customer, amount and date."
+   "description": "Purchase orders placed, with amount and due date."
   },
   {
    "name": "quotes",
