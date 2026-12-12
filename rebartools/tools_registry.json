@@ -277,12 +277,16 @@
      "destructive"
     ]
    },
-   "phrasing": [
-    [
-     "add {item} to my shopping list",
-     {}
-    ]
-   ],
+    "phrasing": [
+     [
+      "add {item} to my shopping list",
+      {}
+     ],
+     [
+      "remove {item} from my shopping list",
+      {}
+     ]
+    ],
    "version": "1.0",
    "description": "Items to buy, one line per item.",
    "set_like": true
@@ -1885,7 +1889,7 @@
     "campaigns"
    ],
    "archive": "campaigns.json",
-   "id_prefix": "z",
+   "id_prefix": "z2",
    "actions": [
     "create",
     "edit",
