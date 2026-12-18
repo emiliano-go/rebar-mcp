@@ -8,3 +8,5 @@ __pycache__/
 build/
 *.egg-info/
 __pycache__/
+
+/tool_data/
