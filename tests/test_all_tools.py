@@ -122,6 +122,28 @@ for spec in registry["tools"]:
     if not ok:
         fails += 1
 
+# A declared relation is a join, and a join is what lets one tool's rows be
+# grouped by another tool's fields: the same generic ops serve every entry,
+# so a tool that declares a relation is read through it and aggregated
+# without a per-tool branch.
+for spec in registry["tools"]:
+    name = spec["name"]
+    rel = next((f for f in (spec.get("relations") or {}) if f != "uses"), None)
+    if not rel:
+        continue
+    got = record_ops.call(ctl, spec, {"action": "query", "ops": {
+        "join": [rel], "group_by": rel + ".title",
+        "aggregate": [{"op": "count", "as": "n"}]}})
+    read = body(got)
+    ok = not got.get("isError") and isinstance(read, dict) \
+        and read.get("groups") is not None
+    print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", name,
+                                     "join %s + aggregate" % rel,
+                                     (read or {}).get("groups")
+                                     if isinstance(read, dict) else read))
+    if not ok:
+        fails += 1
+
 # A trip named only by its title still renders, through the second shape.
 travel = next(s for s in registry["tools"] if s["name"] == "travel")
 try:

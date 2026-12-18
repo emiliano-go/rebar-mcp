@@ -103,7 +103,8 @@ tools = m.request("tools/list", {}).get("tools") or []
 names = {t["name"] for t in tools}
 gate("tools/list carries the turn surface", "rebar_handle" in names)
 gate("tools/list carries the record tools",
-     {"shopping", "meetings", "expenses", "facts"} <= names,
+     {"shopping", "meetings", "expenses", "facts", "tasks", "reminders",
+      "approvals", "documents", "outbox"} <= names,
      sorted(names)[:8])
 gate("every tool is MCP-shaped",
      all(t.get("inputSchema", {}).get("type") == "object" for t in tools))

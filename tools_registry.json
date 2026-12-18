@@ -2210,6 +2210,442 @@
    ],
    "version": "1.0",
    "description": "Notes attached to a contact, one line or a whole list."
+  },
+  {
+   "name": "tasks",
+   "keywords": [
+    "task",
+    "tasks",
+    "todo",
+    "todos",
+    "chore",
+    "chores",
+    "backlog",
+    "subtask",
+    "subtasks",
+    "deadline"
+   ],
+   "strong_keywords": [
+    "task",
+    "tasks",
+    "todo",
+    "chore"
+   ],
+   "archive": "tasks.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "tk",
+   "fields": {
+    "title": "keyword",
+    "project": "value",
+    "assignee": "person",
+    "due": "date",
+    "done": "boolean",
+    "priority": "value@priority"
+   },
+   "hard_fields": [
+    "project"
+   ],
+   "person_fields": [
+    "assignee"
+   ],
+   "relations": {
+    "project": {
+     "kind": "record",
+     "target": "projects"
+    },
+    "assignee": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   },
+   "nouns": {
+    "specific": [
+     "task",
+     "ticket",
+     "chore",
+     "follow-up",
+     "subtask",
+     "bug",
+     "review"
+    ],
+    "generic": [
+     "task",
+     "todo"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "add a task: {title}",
+     {
+      "project": "for {v}",
+      "assignee": "assigned to {v}",
+      "due": "due {v}",
+      "priority": "priority {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Tasks with the project they belong to, who they are assigned to, a due date, a done flag and a priority.",
+   "required": [
+    "title"
+   ]
+  },
+  {
+   "name": "reminders",
+   "keywords": [
+    "reminder",
+    "reminders",
+    "remind",
+    "nudge",
+    "alarm",
+    "ping"
+   ],
+   "strong_keywords": [
+    "reminder",
+    "reminders",
+    "remind"
+   ],
+   "archive": "reminders.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "rm",
+   "fields": {
+    "title": "keyword",
+    "about": "value",
+    "due": "date",
+    "time": "time",
+    "done": "boolean",
+    "repeat": "value@repeat"
+   },
+   "hard_fields": [
+    "about"
+   ],
+   "relations": {
+    "about": {
+     "kind": "record",
+     "target": "tasks"
+    }
+   },
+   "nouns": {
+    "specific": [
+     "reminder",
+     "nudge",
+     "alarm",
+     "follow-up"
+    ],
+    "generic": [
+     "reminder"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "add a reminder: {title}",
+     {
+      "due": "for {v}",
+      "time": "at {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Reminders tied to a task or standing alone, with a due date, a time and an optional repeat.",
+   "required": [
+    "due"
+   ]
+  },
+  {
+   "name": "approvals",
+   "keywords": [
+    "approval",
+    "approvals",
+    "approve",
+    "sign-off",
+    "signoff",
+    "authorization",
+    "authorisation"
+   ],
+   "strong_keywords": [
+    "approval",
+    "approvals",
+    "approve"
+   ],
+   "archive": "approvals.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "ap",
+   "fields": {
+    "title": "keyword",
+    "requester": "person",
+    "amount": "money",
+    "due": "date",
+    "done": "boolean"
+   },
+   "hard_fields": [
+    "requester"
+   ],
+   "person_fields": [
+    "requester"
+   ],
+   "relations": {
+    "requester": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   },
+   "nouns": {
+    "specific": [
+     "approval",
+     "sign-off",
+     "request",
+     "authorization"
+    ],
+    "generic": [
+     "approval"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "add an approval: {title}",
+     {
+      "requester": "requested by {v}",
+      "amount": "for {v}",
+      "due": "due {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Approvals waiting on a decision, with the person who asked, the amount at stake, a due date and a done flag.",
+   "required": [
+    "title"
+   ]
+  },
+  {
+   "name": "documents",
+   "keywords": [
+    "document",
+    "documents",
+    "paperwork",
+    "scan",
+    "scans",
+    "receipt",
+    "receipts",
+    "attachment",
+    "attachments"
+   ],
+   "strong_keywords": [
+    "document",
+    "documents"
+   ],
+   "archive": "documents.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "dc",
+   "fields": {
+    "title": "keyword",
+    "body": "value",
+    "contact": "person",
+    "date": "date",
+    "doc_type": "value@doc_type"
+   },
+   "hard_fields": [
+    "contact"
+   ],
+   "person_fields": [
+    "contact"
+   ],
+   "relations": {
+    "contact": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   },
+   "nouns": {
+    "specific": [
+     "receipt",
+     "scan",
+     "paperwork",
+     "attachment",
+     "certificate"
+    ],
+    "generic": [
+     "document"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "add a document: {title}",
+     {
+      "contact": "for {v}",
+      "doc_type": "kind {v}",
+      "body": "{v}",
+      "date": "dated {v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Documents and files on record: a title, what it says, who it belongs to, its kind and its date.",
+   "required": [
+    "title"
+   ]
+  },
+  {
+   "name": "outbox",
+   "keywords": [
+    "outbox",
+    "compose",
+    "reply",
+    "mail"
+   ],
+   "strong_keywords": [
+    "outbox",
+    "compose"
+   ],
+   "archive": "outbox.json",
+   "actions": [
+    "create",
+    "edit",
+    "delete",
+    "query"
+   ],
+   "id_prefix": "df",
+   "fields": {
+    "title": "keyword",
+    "recipient": "person",
+    "body": "value",
+    "done": "boolean"
+   },
+   "hard_fields": [
+    "recipient"
+   ],
+   "person_fields": [
+    "recipient"
+   ],
+   "relations": {
+    "recipient": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   },
+   "nouns": {
+    "specific": [
+     "reply",
+     "follow-up",
+     "announcement"
+    ],
+    "generic": [
+     "mail"
+    ]
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "delete",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write",
+     "destructive"
+    ]
+   },
+   "phrasing": [
+    [
+     "add to my outbox: {title}",
+     {
+      "recipient": "to {v}",
+      "body": "{v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Outgoing messages and email kept in a local outbox: a subject, the recipient, the body, and whether it was sent.",
+   "required": [
+    "recipient"
+   ]
   }
  ],
  "surfaces": {

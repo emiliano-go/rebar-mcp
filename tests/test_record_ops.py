@@ -249,6 +249,74 @@ gate("a meeting with a stored person records the relation id",
      and (r.get("record") or {}).get("who_id") == created.get("id"),
      r.get("record"))
 
+# --- a pipeline: import -> join -> aggregate -> project -> export -> edit ---
+turn("create a project called website")
+turn("create a project called launch")
+src_tasks = os.path.join(WORK, "tasks.csv")
+with open(src_tasks, "w", encoding="utf-8") as fh:
+    fh.write("title,project,due\nhomepage,website,2026-12-10\n"
+             "copy,website,2026-12-11\ndeck,launch,2026-11-02\n")
+preview = m.tool("tasks", session=sid, action="create",
+                 ops={"file": src_tasks})
+imported = m.tool("tasks", session=sid, action="create",
+                  ops={"file": src_tasks,
+                       "confirm_token": preview.get("confirm_token")})
+gate("a pipeline imports rows that point at another tool",
+     imported.get("count") == 3
+     and all(row.get("project_id") for row in
+             m.tool("tasks", session=sid, action="query",
+                    ops={"filter": {"project": "website"}})["records"]),
+     imported)
+
+joined = m.tool("tasks", session=sid, action="query",
+                ops={"join": ["project"], "sort": "project.title",
+                     "fields": ["title", "project.title", "due"], "limit": 10})
+gate("a join resolves the relation and a projection keeps its fields",
+     joined.get("count") == 3
+     and {row.get("project.title") for row in joined["records"]}
+     == {"website", "launch"}
+     and all(set(row) == {"title", "project.title", "due"}
+             for row in joined["records"]), joined.get("records"))
+
+grouped = m.tool("tasks", session=sid, action="query",
+                 ops={"join": ["project"], "group_by": "project.title",
+                      "aggregate": [{"op": "count", "as": "n"},
+                                    {"op": "count_distinct", "field": "due",
+                                     "as": "days"}],
+                      "having": {"n": {"min": 2}}})
+gate("an aggregate reads through the join and having keeps one group",
+     grouped.get("groupCount") == 1
+     and grouped["groups"][0]["key"] == "website"
+     and grouped["groups"][0]["n"] == 2
+     and grouped["groups"][0]["days"] == 2, grouped.get("groups"))
+
+out_join = os.path.join(WORK, "exports", "tasks-joined.csv")
+exported = m.tool("tasks", session=sid, action="query",
+                  ops={"join": ["project"], "fields": ["title", "project.title"],
+                       "format": "csv", "path": out_join})
+with open(out_join, encoding="utf-8") as fh:
+    joined_body = fh.read()
+gate("a joined export writes the resolved values",
+     exported.get("count") == 3 and "website" in joined_body
+     and "launch" in joined_body, joined_body[:120])
+
+preview = m.tool("tasks", session=sid, action="edit",
+                 ops={"filter": {"project": "website"},
+                      "changes": {"done": True}})
+edited = m.tool("tasks", session=sid, action="edit",
+                ops={"filter": {"project": "website"},
+                     "changes": {"done": True},
+                     "confirm_token": preview.get("confirm_token")})
+gate("a bulk edit selects by a relation value", edited.get("count") == 2,
+     edited)
+
+res, _ = m.raw_tool("tasks", session=sid, action="query",
+                   ops={"join": ["title"]})
+gate("a join of a non-relation field is refused", res.get("isError"))
+res, _ = m.raw_tool("tasks", session=sid, action="query",
+                   ops={"group_by": "project.title"})
+gate("a dotted path without its join is refused", res.get("isError"))
+
 # --- hostile argument shapes are refused, never silently ignored ----------
 res, _ = m.raw_tool("contacts", session=sid, action="query", ops="x")
 gate("a non-object ops is refused", res.get("isError"))
