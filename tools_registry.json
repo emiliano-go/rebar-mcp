@@ -1562,7 +1562,8 @@
     "title": "keyword",
     "amount": "money",
     "date": "date",
-    "category": "value"
+    "category": "value",
+    "payer": "person"
    },
    "hard_fields": [],
    "nouns": {
@@ -1598,12 +1599,22 @@
       "date": "on {v}",
       "category": "category {v}"
      }
+    ],
+    [
+     "add a payment from {payer}",
+     {
+      "amount": "amount {v}",
+      "date": "on {v}"
+     }
     ]
    ],
    "version": "1.0",
    "description": "Money received and paid out, categorized.",
    "required": [
     "amount"
+   ],
+   "person_fields": [
+    "payer"
    ]
   },
   {

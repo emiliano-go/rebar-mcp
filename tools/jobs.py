@@ -11,7 +11,7 @@ class JobsMixin:
     def _jobs_pend(self, spec):
         spec["budget"] = 12  # max runs per day, the standing-trust cap
         self.pending = {"action": "job_create", "spec": spec}
-        return {"status": "pending_confirm",
+        return {"status": "pending_confirm", "tool": "jobs",
                 "note": "create a standing job - %s. It runs by itself "
                         "(budget %d runs/day), every run is journaled, "
                         "results land under your workspace digests/. "

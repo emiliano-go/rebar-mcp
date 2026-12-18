@@ -95,6 +95,21 @@ JOBS_REMIND_DATE_RE = re.compile(
     r"friday|saturday|sunday)"
     r"(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*([ap])?m?)?[.?!]?$", re.I)
 
+# A reminder with an absolute date ("on 2026-12-20 at 9am" or "20/12/2026").
+# Checked before the day-word grammar: "on 2026-12-20" carries no day word, so
+# the older pattern would keep the date inside the note and schedule the
+# reminder for the next time that clock time comes round instead.
+JOBS_REMIND_ABS_RE = re.compile(
+    r"^remind me to (.+?)\s+(?:on\s+|for\s+)?"
+    r"(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})"
+    r"(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*([ap])?m?)?[.?!]?$", re.I)
+
+# "schedule a reminder to follow up with Acme ..." is the same standing job
+# with a different opening. Normalised to the remind-me grammar so every
+# reminder pattern keeps one meaning; an explicit meeting still says meeting.
+JOBS_REMIND_OPEN_RE = re.compile(
+    r"^(?:schedule|set|create|add)\s+(?:a|the)?\s*reminder\s+to\s+", re.I)
+
 
 JOBS_MAX_PER_USER = 25  # standing orders are cheap, not unbounded
 
@@ -706,7 +721,25 @@ class RoutinesMixin:
     def _jobs_command(self, text, low):
         """Returns a response dict when the message is a jobs command,
         None when it is not (routing proceeds normally)."""
-        s = text.strip()
+        s = JOBS_REMIND_OPEN_RE.sub("remind me to ", text.strip())
+        ma = JOBS_REMIND_ABS_RE.match(s)
+        if ma:
+            note = ma.group(1).strip()
+            from datetime import datetime
+            if ma.group(3):
+                hh, mm = self._jobs_hhmm(ma.group(3), ma.group(4),
+                                         ma.group(5))
+            else:
+                hh, mm = 9, 0
+            day = ma.group(2)
+            if "/" in day:
+                d, mth, yr = (int(p) for p in day.split("/"))
+                day = "%04d-%02d-%02d" % (yr, mth, d)
+            t = datetime.strptime("%s %02d:%02d" % (day, hh, mm),
+                                  "%Y-%m-%d %H:%M")
+            return self._jobs_pend({
+                "kind": "remind", "note": note,
+                "schedule": {"kind": "once", "ts": t.timestamp()}})
         md = JOBS_REMIND_DATE_RE.match(s)
         if md:
             note = md.group(1).strip()
