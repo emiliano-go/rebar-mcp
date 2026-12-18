@@ -316,7 +316,8 @@ def main():
             srv_mod._controller = lambda cfg: object()
             srv_mod._SESSIONS.clear()
             srv_mod._ORDER.clear()
-            sids = [srv_mod._open({}) for _ in range(srv_mod._MAX_SESSIONS + 4)]
+            sids = [srv_mod._open({})["session"]
+                    for _ in range(srv_mod._MAX_SESSIONS + 4)]
             gate("D5 the session table is capped at MAX_SESSIONS",
                  len(srv_mod._SESSIONS) == srv_mod._MAX_SESSIONS
                  and len(srv_mod._ORDER) == srv_mod._MAX_SESSIONS,

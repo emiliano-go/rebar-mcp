@@ -138,8 +138,8 @@ answer = m.read()
 gate("deeply nested JSON answers an error", "error" in answer, answer)
 gate("the server survives deeply nested JSON", m.ping() == {})
 
-from rebar_mcp_server.server import MAX_REQUEST_LINE  # noqa: E402
-m.send_raw("x" * (MAX_REQUEST_LINE + 10))
+from rebar_mcp_server.server import MAX_LINE  # noqa: E402
+m.send_raw("x" * (MAX_LINE + 10))
 answer = m.read()
 gate("an oversized line answers an error", "error" in answer, answer)
 gate("the server survives an oversized line", m.ping() == {})

@@ -331,6 +331,7 @@ _METHOD_ALLOW = frozenset({
     "handle", "route", "do_create", "do_edit", "do_delete", "record_turn",
     "forget_learning", "reconcile_goal", "run_due_jobs", "ensure_record_hook",
     "capabilities", "pending", "get", "stats", "recent_rows", "feed",
+    "last_route_info",
     "resolve_referent", "subject_from_result", "compact_preamble",
     "merge_turns", "ex_date", "ex_time", "_load", "_save", "_read",
     "_mark_write", "_settings_load", "_settings_save", "_settings_path", "_learn_get",
