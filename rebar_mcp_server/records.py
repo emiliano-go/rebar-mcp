@@ -8,18 +8,9 @@ reaching around it. Nothing here imports the model.
 import json
 import re
 
-PROTOCOL = "2025-06-18"
+from .declarations import _TYPE_SCHEMA
 
-_TYPE_SCHEMA = {
-    "date": {"type": "string", "description": "a day, YYYY-MM-DD"},
-    "time": {"type": "string", "description": "a clock time, HH:MM"},
-    "person": {"type": "string", "description": "a person"},
-    "place": {"type": "string", "description": "a place"},
-    "money": {"type": "number", "description": "an amount"},
-    "number": {"type": "number", "description": "a number"},
-    "boolean": {"type": "boolean", "description": "true or false"},
-    "keyword": {"type": "string", "description": "the record's own name"},
-}
+PROTOCOL = "2025-06-18"
 
 def mcp_tools(ctrl):
     """One MCP tool per model tool: an action plus that tool's typed fields."""
@@ -188,5 +179,4 @@ def call(ctrl, name, args):
     body = got.get("reply") or got.get("note") or json.dumps(got, default=str)
     return {"content": [{"type": "text", "text": body}],
             "isError": got.get("status") not in (None, "ok", "done")}
-
 

@@ -42,7 +42,7 @@ class WordbanksMixin:
         cartons pound pounds lb lbs kg gram grams litre liter litres liters
         slice slices piece pieces cup cups""".split())
 
-        NUMBER_WORDS = set("""one two three four five six seven eight nine ten
+        NUMBER_WORDS = set("""zero one two three four five six seven eight nine ten
         eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen
         nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred
         thousand couple few several""".split())
