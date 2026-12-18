@@ -180,19 +180,20 @@ def _controller(cfg):
         # instead of letting SafePolicy fail closed on a repr string.
         from core_py import rebar_access
         policy = rebar_access.load_policy()
-    elif isinstance(policy, dict):
-        # the client sent the policy's own description (RulePolicy rules,
-        # or an explicit open policy): rebuild it here. A description that
-        # cannot be understood raises and fails the call closed instead of
-        # quietly serving everyone under the open default.
+    elif policy is not None:
+        # the client sent the policy's own JSON spec (AccessPolicy.to_spec)
         from core_py import rebar_access
-        policy = rebar_access.from_config(policy)
+        policy = rebar_access.policy_from_spec(policy)
+    # turn hooks are callables too; REBAR_HOOKS is the one form both
+    # processes can read, so the server loads its own copy from it
+    from core_py.hooks import load_hooks
     return engine.ToolCtl(
         user=cfg.get("user") or "default",
         data=cfg.get("data"),
         registry=cfg.get("registry"),
         policy=policy,
-        hooks=(),
+        hooks=load_hooks(),
+        hooks_raise=bool(cfg.get("hooks_raise", True)),
     )
 
 
@@ -271,6 +272,9 @@ def _jsonable(value):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        # order is not part of a set's meaning; a stable list is what crosses
+        return sorted((_jsonable(v) for v in value), key=repr)
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return repr(value)
@@ -363,7 +367,7 @@ def tool_attr(args):
     value = getattr(ctl, name)
     if callable(value):
         return {"kind": "method"}
-    return {"kind": "value", "value": _result(value)}
+    return {"kind": "value", "value": _jsonable(value)}
 
 
 def tool_class(args):
@@ -376,7 +380,7 @@ def tool_class(args):
     value = getattr(type(ctl), name)
     if callable(value):
         value = value(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
-    return _result(value)
+    return _jsonable(value)
 
 
 def tool_list_tools(args):
@@ -431,7 +435,10 @@ _ENGINE_TOOLS = [
                              "description": "an injected registry document"},
                 "registry_file": {"type": "string",
                                   "description": "path to a registry file"},
-                "policy": {"type": "object"},
+                "policy": {"type": "object",
+                           "description": ("a policy spec: RBAC rules, "
+                                           "{rules}, {file} or "
+                                           "{module, factory}")},
                 "caller_token": {"type": "string",
                                  "description": "the token this server was started with"},
             },

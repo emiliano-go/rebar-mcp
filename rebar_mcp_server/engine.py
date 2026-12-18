@@ -73,7 +73,7 @@ from tools.db_cmd import DbMixin
 from tools.currency_cmd import CurrencyMixin
 from tools.calculator_cmd import CalculatorMixin
 from tools.routines import JOBS_MAX_PER_USER, RoutinesMixin  # noqa: F401
-from tools.docs_layer import DOCS_MAX_FILES  # noqa: F401
+from tools.docs_layer import DOCS_MAX_FILES, JOIN_STOP  # noqa: F401
 from core_py.handle_core import HandleCoreMixin
 from core_py.handle_exec import HandleExecMixin
 from core_py.handle_gates import HandleGatesMixin
@@ -918,6 +918,16 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
     # tie and both abstain, so registration refuses with the clash list.
 
     # ---------- routing ----------
+
+
+# Constants owned by the tool implementations, published on the engine's MCP
+# attribute surface (rebar_engine_attr). The rebar proxy names these instead of
+# importing tools; docs_layer still reads a patched tool_ctl.DOCS_MAX_FILES for
+# in-process suites, so the class attribute is the same object, not a copy.
+ToolCtl.JOIN_STOP = JOIN_STOP
+ToolCtl.DOCS_MAX_FILES = DOCS_MAX_FILES
+ToolCtl.JOBS_MAX_PER_USER = JOBS_MAX_PER_USER
+
 
 if __name__ == "__main__":
     ctl = ToolCtl()
