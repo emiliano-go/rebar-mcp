@@ -30,6 +30,7 @@ import threading
 import uuid
 
 from . import paths as _paths
+from .orgs import org_of_workspace
 
 # The server owns the shipped contract: point the rules layer at its registry
 # and archives before anything imports core_py.shared (which reads them once).
@@ -149,6 +150,37 @@ def _check_open(cfg):
                 and os.path.basename(real) != user:
             raise ValueError(
                 "data root belongs to another user than the session names")
+    if (org_of_workspace(user) is not None
+            and cfg.get("settings_root") is None):
+        raise ValueError(
+            "an organisation workspace needs settings_root (orgs/<id>)")
+    settings_root = cfg.get("settings_root")
+    if settings_root is not None:
+        # Only an organisation's shared workspace may point settings at a
+        # directory outside itself, and only at its own orgs/<id>: the
+        # session must not be able to read or write another organisation's
+        # caps file.
+        org = org_of_workspace(user)
+        if org is None:
+            raise ValueError(
+                "settings_root is only for an organisation workspace")
+        if not isinstance(settings_root, str) or not settings_root:
+            raise ValueError("settings_root must be a directory path")
+        target = _inside(settings_root, _allowed_roots())
+        if target is None:
+            raise ValueError(
+                "settings_root is outside the roots this process serves")
+        base = os.path.realpath(os.path.abspath(
+            data or _paths.data_root()))
+        # `data` is the workspace root (the directory holding users/ and
+        # orgs/), though a caller may also name one workspace directly.
+        root = (os.path.dirname(os.path.dirname(base))
+                if os.path.basename(os.path.dirname(base)) == "users"
+                else base)
+        expected = os.path.join(root, "orgs", org)
+        if target != os.path.realpath(expected):
+            raise ValueError(
+                "settings_root must be the organisation's own directory")
     reg_file = cfg.get("registry_file")
     if reg_file:
         if not isinstance(reg_file, str):
@@ -304,7 +336,9 @@ def _controller(cfg):
         # One strict session is one workspace; organisation-wide reads and
         # promotions need an explicit deployment switch (see _CROSS_USER_METHODS).
         cross_user_allowed=(not STRICT
-                            or _flag("REBAR_MCP_ALLOW_CROSS_USER")),
+                            or _flag("REBAR_MCP_ALLOW_CROSS_USER")
+                            or org_of_workspace(cfg.get("user") or "") is not None),
+        settings_root=cfg.get("settings_root"),
     )
 
 
@@ -477,6 +511,10 @@ _METHOD_ALLOW = frozenset({
     "unregister_tool",
     "resolve_referent", "subject_from_result", "compact_preamble",
     "merge_turns", "ex_date", "ex_time", "_load", "_save", "_read",
+    # Organisation-wide reads/writes: reachable only when the deployment is an
+    # org server (REBAR_MCP_ALLOW_CROSS_USER), checked before this allowlist.
+    "consolidate", "consolidate_routines", "metrics", "promote_word",
+    "revoke_word",
     "_mark_write", "_settings_load", "_settings_save", "_settings_path", "_learn_get",
     "_turn_scope", "_auto_web", "_mcp_host", "_mcp_host_delta", "_mcp_plan",
     "_authorize", "_host_execute", "_result_text",
@@ -484,6 +522,19 @@ _METHOD_ALLOW = frozenset({
     "_docs_ingest", "_docs_data_files", "_docs_excluded", "_docs_forget",
     "_docs_manifest_path", "_docs_modules", "_docs_code_example",
     "_database_command", "_slot_fill",
+    # Account and organisation surface. Each of these checks membership itself
+    # (rebar_mcp_server.orgs), so being reachable is not being authorised.
+    "profile", "profile_set", "onboarding", "onboarding_step",
+    "org_create", "org_list", "org_get", "org_update", "org_delete",
+    "org_members", "org_member_add", "org_member_set_role",
+    "org_member_remove", "org_leave",
+    "org_invite_create", "org_invites", "org_invite_revoke",
+    "org_invite_accept", "org_join",
+    "org_settings", "org_settings_set",
+    "org_secrets", "org_secret_set", "org_secret_delete",
+    "org_audit", "org_activity", "org_quota", "org_consume_turn",
+    "org_note_turn",
+    "org_scope", "org_report", "set_org",
 })
 _ATTR_ALLOW = frozenset({
     "tools", "user", "data", "docs", "plan", "registry",

@@ -379,18 +379,51 @@ class LearningMixin:
     def _org_name(self):
         """Which organisation this workspace belongs to, or None.
 
-        The environment wins so a unit file can set it, the state file keeps it
-        across a restart, and unset means there is no org layer at all rather
-        than an empty one that answers questions it has no evidence for.
+        A shared org workspace (``org-<id>``) is bound by its own name, which
+        is the strongest possible statement and cannot drift with an env var.
+        Otherwise the environment wins so a unit file can set it, the state
+        file keeps it across a restart, and unset means there is no org layer
+        at all rather than an empty one that answers questions it has no
+        evidence for.
         """
-        name = (os.environ.get("REBAR_ORG") or "").strip()
+        name = str(getattr(self, "_org_scope", None)
+                   or os.environ.get("REBAR_ORG") or "").strip()
         if not name:
             name = str(self._state_get().get("org") or "").strip()
         if not name:
             return None
         # the name becomes a directory, so it may not carry a path
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")
-        return safe or None
+        if not safe:
+            return None
+        # A shared org workspace is the organisation itself; a person is bound
+        # only while they are a member (a legacy org with no org.json has no
+        # membership to check and keeps the old env-only behaviour).
+        if self.user == "org-" + safe:
+            return safe
+        try:
+            from rebar_mcp_server.orgs import org_binding_allowed
+        except Exception:
+            return safe
+        return safe if org_binding_allowed(self.root, self.user, safe) else None
+
+    def _org_member_uids(self):
+        """The workspaces an organisation-wide scan may read, or None.
+
+        None means "no organisation membership is recorded" (a legacy org), so
+        the caller keeps its old sweep of every workspace. A recorded
+        organisation bounds the sweep to its own people: one organisation's
+        consolidation never reads another's records.
+        """
+        org = self._org_name()
+        if not org:
+            return None
+        try:
+            from rebar_mcp_server.orgs import OrgStore
+            uids = OrgStore(self.root).member_uids(org)
+        except Exception:
+            return None
+        return uids or None
 
     def set_org(self, name):
         """Bind this workspace to an organisation, or clear the binding."""
@@ -505,10 +538,12 @@ class LearningMixin:
             for n in ((t.get("nouns") or {}).get("specific") or []):
                 toks.add(str(n).lower())
         base = os.path.join(self.root, "users")
-        try:
-            uids = sorted(os.listdir(base))
-        except Exception:
-            uids = []
+        uids = self._org_member_uids()
+        if uids is None:
+            try:
+                uids = sorted(os.listdir(base))
+            except Exception:
+                uids = []
         for uid in uids:
             user_dir = os.path.join(base, uid)
             for tname, t in self.tools.items():

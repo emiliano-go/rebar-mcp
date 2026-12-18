@@ -85,6 +85,7 @@ from core_py.fallback import FallbackMixin
 from core_py.registry_api import RegistryApiMixin
 from tools.jobs import JobsMixin
 from tools.learning import LearningMixin
+from tools.orgs_cmd import OrgsMixin
 from core_py.routing import RoutingMixin
 from core_py.extraction import ExtractionMixin
 from tools.docs_layer import DOCS_NO, DOCS_YES, DocsMixin
@@ -545,7 +546,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
               RoutinesMixin, JobsMixin, LearnCmdMixin, HandleCoreMixin,
               RegistryApiMixin, FallbackMixin, HandleGatesMixin,
               HandleExecMixin, WordbanksMixin, HookRegistryMixin,
-              GoalReconcileMixin, ElaborationMixin):
+              GoalReconcileMixin, ElaborationMixin, OrgsMixin):
     # pending confirms survive across fresh ToolCtl instances: the LRU
     # evicts instances between turns, so in-memory-only pending was lost
     # and "click Confirm" typed as a new turn found nothing to confirm.
@@ -669,7 +670,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
     def __init__(self, user="default", data=None, registry=None,
                  policy=None, hooks=(), on_turn_start=None,
                  on_turn_end=None, hooks_raise=True,
-                 cross_user_allowed=True):
+                 cross_user_allowed=True, settings_root=None):
         # registry: benches inject a generated registry (enterprise scale
         # tests); production passes None and loads tools_registry.json
         # multi-user: every user gets an isolated workspace under
@@ -684,6 +685,25 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # the organisation layer live beside the workspaces it is shared by
         self.root = os.path.abspath(data or DATA)
         self.data = os.path.join(self.root, "users", self.user)
+        # An organisation's shared workspace keeps its settings in the org
+        # directory, not in the workspace, so one organisation has one set of
+        # caps however many processes serve it. A person's workspace leaves
+        # this None and keeps settings beside its own records.
+        self.settings_root = None
+        if settings_root:
+            settings_root = os.path.abspath(settings_root)
+            if os.path.commonpath([settings_root, self.root]) != self.root:
+                raise ValueError(
+                    "settings_root %r leaves the data root" % (settings_root,))
+            self.settings_root = settings_root
+        # A workspace named org-<id> is an organisation's shared workspace:
+        # the organisation layer reads orgs/<id>/ rather than an env binding,
+        # so a turn there cannot drift to another organisation's data.
+        self._org_scope = None
+        if self.user.startswith("org-"):
+            candidate = self.user[len("org-"):]
+            if candidate:
+                self._org_scope = candidate
         # Belt and braces for the rule above: a platform whose separator is
         # not the one we checked still cannot resolve outside users/.
         users_root = os.path.join(self.root, "users")

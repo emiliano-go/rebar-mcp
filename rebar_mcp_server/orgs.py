@@ -1,0 +1,1251 @@
+"""The organisation model: accounts, memberships, roles, invites and settings.
+
+One data root holds every person and every organisation:
+
+    <root>/users/<uid>/            one person's private workspace
+    <root>/users/org-<org>/         one organisation's shared workspace
+    <root>/orgs/<org>/org.json      identity, join mode, settings, quota
+    <root>/orgs/<org>/members.json  uid -> role
+    <root>/orgs/<org>/invites.json  hashed invite codes
+    <root>/orgs/<org>/settings.json harness caps (written by core_py.harness_caps)
+    <root>/orgs/<org>/secrets.json  organisation secrets, 0600, never returned
+    <root>/orgs/<org>/audit.jsonl   append-only activity, no request text
+    <root>/orgs/<org>/usage.json    turn counters for quota enforcement
+
+The organisation's shared workspace is an ordinary workspace principal named
+``org-<org>``. That is what makes organisation scope real for every subsystem
+at once - records, memory, retrieval and learning all already key off the
+workspace - instead of a flag each tool would have to remember to honour. A
+person reaches it only after this module checks that they are a member with a
+role that may write; the workspace id itself is derived here, never taken from
+a request.
+
+Roles, strongest first: owner, admin, member, viewer. One owner exists (the
+creator); ownership transfers explicitly. An invite is a capability: the code
+is returned once, only its SHA-256 hash is stored, and it is single-use by
+default. Every mutating call appends one audit row naming the actor and the
+target but never a secret value or the text of a request.
+"""
+import contextlib
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+
+ORG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
+SECRET_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+ORG_WORKSPACE_PREFIX = "org-"
+
+ROLES = ("viewer", "member", "admin", "owner")
+ROLE_RANK = {name: i + 1 for i, name in enumerate(ROLES)}
+DEFAULT_ROLE = "member"
+
+JOIN_MODES = ("invite", "open", "closed")
+DEFAULT_JOIN_MODE = "invite"
+
+DEFAULT_QUOTA = {"max_members": 50, "turns_per_min": 0, "turns_per_day": 0}
+DEFAULT_SETTINGS = {"default_scope": "personal"}
+
+#: Keys an audit detail may never carry, and the shape of a value that is a
+#: credential. Audit is append-only, so one leaked secret is forever.
+_SECRET_KEY_RE = re.compile(r"secret|token|password|credential|api[_-]?key",
+                            re.I)
+
+
+class OrgError(Exception):
+    """A refused organisation operation, with a machine-readable code."""
+
+    def __init__(self, code, message, **extra):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.extra = extra
+
+    def payload(self):
+        out = {"ok": False, "code": self.code, "error": self.message}
+        out.update(self.extra)
+        return out
+
+
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _today():
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def _parse_when(value):
+    try:
+        return time.mktime(time.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def valid_org_id(org):
+    return isinstance(org, str) and bool(ORG_ID_RE.match(org))
+
+
+def valid_uid(uid):
+    """A person's workspace id: one plain component, not the org namespace."""
+    return (isinstance(uid, str) and bool(UID_RE.match(uid))
+            and uid not in (".", "..")
+            and not uid.startswith(ORG_WORKSPACE_PREFIX))
+
+
+def org_workspace(org):
+    """The shared workspace principal of one organisation."""
+    if not valid_org_id(org):
+        raise OrgError("invalid_org", "invalid organisation id")
+    return ORG_WORKSPACE_PREFIX + org
+
+
+def org_of_workspace(uid):
+    """The organisation a workspace id belongs to, or None for a person."""
+    uid = str(uid or "")
+    if uid.startswith(ORG_WORKSPACE_PREFIX):
+        org = uid[len(ORG_WORKSPACE_PREFIX):]
+        return org if valid_org_id(org) else None
+    return None
+
+
+def org_binding_allowed(root, uid, org):
+    """Whether a person's workspace may bind to an organisation.
+
+    A legacy deployment has an ``orgs/<id>`` directory but no organisation
+    document: there is nobody to be a member of, and the old env-only binding
+    keeps working. Once ``org.json`` exists the binding is a membership fact,
+    so a stale REBAR_ORG (or a state file written before somebody left) can
+    never put a person back into an organisation's shared layer.
+    """
+    if not valid_org_id(org):
+        return False
+    base = os.path.join(os.path.abspath(root), "orgs", org)
+    doc = _read_json(os.path.join(base, "org.json"), {})
+    if not doc or not doc.get("id"):
+        return True
+    if doc.get("deleted"):
+        return False
+    members = _read_json(os.path.join(base, "members.json"), {})
+    rows = members.get("members") if isinstance(members, dict) else None
+    return (isinstance(rows, dict) and str(uid) in rows) \
+        or is_platform_admin(uid)
+
+
+def slugify(name, fallback="org"):
+    """A stable org id from a display name: lowercase, dashes, bounded."""
+    raw = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
+    raw = raw[:32].strip("-")
+    if not raw or not raw[0].isalnum():
+        raw = (fallback + ("-" + raw if raw else ""))[:32].strip("-")
+    return raw if valid_org_id(raw) else fallback
+
+
+def _atomic_json(path, obj, mode=0o600):
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    tmp = path + ".tmp-%d-%d" % (os.getpid(), threading.get_ident())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)
+    except (OSError, ValueError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def _inside(path, root):
+    """The real path when it stays under root, else None (symlinks included)."""
+    real = os.path.realpath(os.path.abspath(path))
+    base = os.path.realpath(os.path.abspath(root))
+    try:
+        return real if os.path.commonpath([real, base]) == base else None
+    except ValueError:
+        return None
+
+
+_LOCKS = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _local_lock(key):
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = _LOCKS[key] = threading.RLock()
+        return lock
+
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """Serialise one organisation's read-modify-write across threads and processes.
+
+    The in-process RLock is what makes two turns in one server safe; the
+    ``flock`` is what makes two server processes safe. Locks are per
+    organisation directory, so unrelated organisations never wait on one
+    another.
+    """
+    local = _local_lock(path)
+    with local:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fh = open(path, "a+")
+        try:
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except (ImportError, OSError):
+                pass
+            yield
+        finally:
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except (ImportError, OSError):
+                pass
+            fh.close()
+
+
+def _clean_detail(detail):
+    """An audit detail with credential-shaped values replaced by a marker."""
+    if not isinstance(detail, dict):
+        return detail
+    out = {}
+    for key, value in detail.items():
+        if _SECRET_KEY_RE.search(str(key)):
+            out[str(key)] = "<redacted>"
+        elif isinstance(value, dict):
+            out[str(key)] = _clean_detail(value)
+        elif isinstance(value, (str, int, float, bool)) or value is None:
+            out[str(key)] = value
+        elif isinstance(value, (list, tuple)):
+            out[str(key)] = [v for v in value
+                             if isinstance(v, (str, int, float, bool))]
+        else:
+            out[str(key)] = repr(value)
+    return out
+
+
+class OrgStore:
+    """The organisation registry under one data root.
+
+    Every public method returns a JSON-ready dict. A refusal is
+    ``{"ok": False, "code": ..., "error": ...}`` rather than an exception, so
+    the same answer crosses the MCP wire, the HTTP route and the CLI without
+    each layer having to translate an exception type.
+    """
+
+    def __init__(self, root):
+        if not root:
+            raise ValueError("an organisation store needs a data root")
+        self.root = os.path.abspath(root)
+        self.orgs_root = os.path.join(self.root, "orgs")
+
+    # -- paths ---------------------------------------------------------
+    def org_dir(self, org):
+        if not valid_org_id(org):
+            raise OrgError("invalid_org", "invalid organisation id")
+        path = os.path.join(self.orgs_root, org)
+        if _inside(path, self.orgs_root) is None:
+            raise OrgError("invalid_org", "organisation leaves the data root")
+        return path
+
+    def workspace_dir(self, org):
+        return os.path.join(self.root, "users", org_workspace(org))
+
+    def _org_path(self, org, name):
+        return os.path.join(self.org_dir(org), name)
+
+    def _lock_path(self, org):
+        return os.path.join(self.org_dir(org), ".lock")
+
+    # -- raw documents (a caller holds the lock) ------------------------
+    def _read_org(self, org, include_deleted=False):
+        doc = _read_json(self._org_path(org, "org.json"), {})
+        if not doc or not doc.get("id"):
+            raise OrgError("not_found", "no such organisation: %s" % org)
+        if doc.get("deleted") and not include_deleted:
+            raise OrgError("not_found", "no such organisation: %s" % org)
+        return doc
+
+    def _read_members(self, org):
+        doc = _read_json(self._org_path(org, "members.json"), {})
+        members = doc.get("members") if isinstance(doc, dict) else None
+        return members if isinstance(members, dict) else {}
+
+    def member_uids(self, org):
+        """The people of one organisation, for bounded cross-workspace scans.
+
+        No permission check: callers are engine internals that already decided
+        the actor may run an organisation-wide operation. It reads one org's
+        membership file and nothing else.
+        """
+        try:
+            return sorted(self._read_members(org))
+        except OrgError:
+            return []
+    def _read_invites(self, org):
+        doc = _read_json(self._org_path(org, "invites.json"), {})
+        invites = doc.get("invites") if isinstance(doc, dict) else None
+        return invites if isinstance(invites, dict) else {}
+
+    def _write_members(self, org, members):
+        _atomic_json(self._org_path(org, "members.json"),
+                     {"version": 1, "members": members})
+
+    def _write_invites(self, org, invites):
+        _atomic_json(self._org_path(org, "invites.json"),
+                     {"version": 1, "invites": invites})
+
+    def _write_org(self, org, doc):
+        doc = dict(doc)
+        doc["updated"] = _now()
+        _atomic_json(self._org_path(org, "org.json"), doc)
+
+    # -- roles ---------------------------------------------------------
+    def _member_role(self, members, uid):
+        ent = members.get(uid)
+        return str(ent.get("role")) if isinstance(ent, dict) else None
+
+    def role_of(self, org, uid):
+        try:
+            return self._member_role(self._read_members(org), str(uid))
+        except OrgError:
+            return None
+
+    def _require(self, org, actor, need="viewer", members=None, doc=None):
+        """The actor's role, or a refusal: membership is the whole boundary."""
+        actor = str(actor or "")
+        if not valid_uid(actor):
+            raise OrgError("forbidden", "an authenticated person is required")
+        doc = doc or self._read_org(org)
+        members = members if members is not None else self._read_members(org)
+        role = self._member_role(members, actor)
+        platform = is_platform_admin(actor)
+        if role is None and platform:
+            return "owner"
+        if role is None:
+            raise OrgError("forbidden", "not a member of %s" % org)
+        if ROLE_RANK.get(role, 0) < ROLE_RANK[need]:
+            raise OrgError("forbidden", "%s requires the %s role (you are %s)"
+                           % (org, need, role))
+        return role
+
+    # -- audit ---------------------------------------------------------
+    def _audit(self, org, event, actor, target=None, detail=None):
+        row = {"ts": _now(), "event": str(event), "actor": str(actor or ""),
+               "target": None if target is None else str(target),
+               "detail": _clean_detail(detail or {})}
+        path = self._org_path(org, "audit.jsonl")
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        line = json.dumps(row, sort_keys=True) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def _audit_rows(self, org, limit=50):
+        path = self._org_path(org, "audit.jsonl")
+        rows = []
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict):
+                        rows.append(row)
+        except OSError:
+            return []
+        return rows[-max(1, int(limit)):][::-1]
+
+    def audit(self, org, actor, limit=50):
+        try:
+            self._require(org, actor, "admin")
+            return {"ok": True, "org": org, "events": self._audit_rows(org, limit)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def activity(self, org, actor, limit=50):
+        """What members may see: the shape of activity, details only for admins."""
+        try:
+            role = self._require(org, actor)
+            rows = self._audit_rows(org, limit)
+            if ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
+                rows = [{"ts": r.get("ts"), "event": r.get("event"),
+                         "actor": r.get("actor"), "target": r.get("target")}
+                        for r in rows]
+            return {"ok": True, "org": org, "role": role, "events": rows}
+        except OrgError as exc:
+            return exc.payload()
+
+    # -- identity ------------------------------------------------------
+    def create(self, name, owner, slug=None):
+        owner = str(owner or "")
+        if not valid_uid(owner):
+            return OrgError("forbidden",
+                            "an authenticated person is required").payload()
+        display = str(name or "").strip()[:80]
+        if not display:
+            return OrgError("invalid_name", "an organisation needs a name").payload()
+        wanted = slugify(slug or display)
+        if slug and not valid_org_id(str(slug)):
+            return OrgError("invalid_org",
+                            "slug must be lowercase letters, digits or dashes"
+                            ).payload()
+        with _file_lock(os.path.join(self.orgs_root, ".create.lock")):
+            org = wanted
+            n = 2
+            while os.path.isdir(os.path.join(self.orgs_root, org)):
+                org = "%s-%d" % (wanted[:30], n)
+                n += 1
+            path = self.org_dir(org)
+            os.makedirs(path, mode=0o700)
+            doc = {"version": 1, "id": org, "name": display, "slug": org,
+                   "owner": owner, "created": _now(), "updated": _now(),
+                   "join_mode": DEFAULT_JOIN_MODE,
+                   "settings": dict(DEFAULT_SETTINGS),
+                   "quota": dict(DEFAULT_QUOTA), "deleted": False}
+            self._write_org(org, doc)
+            self._write_members(org, {owner: {"role": "owner",
+                                              "joined": _now(),
+                                              "invited_by": None}})
+            self._write_invites(org, {})
+            self._audit(org, "org.create", owner, org, {"name": display})
+        return {"ok": True, "org": self.get(org, owner)["org"]}
+
+    def get(self, org, actor=None, all_orgs=False):
+        try:
+            doc = self._read_org(org)
+            if actor is None and not all_orgs:
+                return {"ok": False, "code": "forbidden",
+                        "error": "an authenticated person is required"}
+            if all_orgs and is_platform_admin(actor):
+                role = "platform_admin"
+            else:
+                members = self._read_members(org)
+                role = self._member_role(members, actor)
+                if role is None and is_platform_admin(actor):
+                    role = "platform_admin"
+                else:
+                    role = self._require(org, actor, doc=doc,
+                                         members=members)
+            members = self._read_members(org)
+            return {"ok": True, "org": _public_org(doc),
+                    "role": role, "members": len(members)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def list_for(self, actor, all_orgs=False):
+        actor = str(actor or "")
+        if not valid_uid(actor):
+            return {"ok": False, "code": "forbidden",
+                    "error": "an authenticated person is required"}
+        admin = all_orgs and is_platform_admin(actor)
+        out = []
+        try:
+            names = sorted(os.listdir(self.orgs_root))
+        except OSError:
+            names = []
+        for org in names:
+            if not valid_org_id(org) or not os.path.isdir(
+                    os.path.join(self.orgs_root, org)):
+                continue
+            try:
+                doc = self._read_org(org)
+            except OrgError:
+                continue
+            members = self._read_members(org)
+            role = self._member_role(members, actor)
+            if role is None and not admin:
+                continue
+            out.append({"id": org, "name": doc.get("name") or org,
+                        "role": role, "join_mode": doc.get("join_mode"),
+                        "members": len(members),
+                        "created": doc.get("created")})
+        return {"ok": True, "user": actor, "orgs": out,
+                "all": bool(admin)}
+
+    def update(self, org, actor, name=None, join_mode=None):
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                if name is not None:
+                    clean = str(name).strip()[:80]
+                    if not clean:
+                        return OrgError("invalid_name",
+                                        "name cannot be empty").payload()
+                    doc["name"] = clean
+                if join_mode is not None:
+                    mode = str(join_mode).strip().lower()
+                    if mode not in JOIN_MODES:
+                        return OrgError("invalid_join_mode",
+                                        "join_mode must be invite, open or closed"
+                                        ).payload()
+                    doc["join_mode"] = mode
+                self._write_org(org, doc)
+                self._audit(org, "org.update", actor, org,
+                            {"name": name, "join_mode": join_mode})
+                return {"ok": True, "org": _public_org(doc)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def delete(self, org, actor):
+        """Soft-delete: the owner's act, and the shared data is kept for audit."""
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "owner", doc=doc)
+                doc["deleted"] = True
+                doc["deleted_at"] = _now()
+                doc["deleted_by"] = actor
+                self._write_org(org, doc)
+                self._audit(org, "org.delete", actor, org, {})
+                return {"ok": True, "org": org, "deleted": True}
+        except OrgError as exc:
+            return exc.payload()
+
+    # -- membership ----------------------------------------------------
+    def members(self, org, actor):
+        try:
+            role = self._require(org, actor)
+            members = self._read_members(org)
+            rows = [{"user": uid, "role": ent.get("role"),
+                     "joined": ent.get("joined"),
+                     "invited_by": ent.get("invited_by")}
+                    for uid, ent in sorted(members.items())
+                    if isinstance(ent, dict)]
+            return {"ok": True, "org": org, "role": role,
+                    "members": rows, "count": len(rows)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def add_member(self, org, actor, uid, role=DEFAULT_ROLE):
+        uid = str(uid or "")
+        role = str(role or DEFAULT_ROLE)
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                if role not in ROLES or role == "owner":
+                    return OrgError("invalid_role",
+                                    "role must be viewer, member or admin").payload()
+                if not valid_uid(uid):
+                    return OrgError("invalid_user",
+                                    "user must be a plain workspace name").payload()
+                members = self._read_members(org)
+                if uid in members:
+                    return OrgError("already_member",
+                                    "%s is already a member" % uid).payload()
+                cap = int((doc.get("quota") or {}).get("max_members") or 0)
+                if cap > 0 and len(members) >= cap:
+                    return OrgError("quota_exceeded",
+                                    "organisation member limit reached").payload()
+                members[uid] = {"role": role, "joined": _now(),
+                                "invited_by": actor}
+                self._write_members(org, members)
+                self._audit(org, "member.add", actor, uid, {"role": role})
+                return {"ok": True, "org": org, "member": uid, "role": role}
+        except OrgError as exc:
+            return exc.payload()
+
+    def set_role(self, org, actor, uid, role):
+        uid, role = str(uid or ""), str(role or "")
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                actor_role = self._require(org, actor, "admin", doc=doc)
+                if role not in ROLES:
+                    return OrgError("invalid_role",
+                                    "role must be one of %s"
+                                    % ", ".join(ROLES)).payload()
+                members = self._read_members(org)
+                if uid not in members:
+                    return OrgError("not_member",
+                                    "%s is not a member" % uid).payload()
+                if role == "owner":
+                    if actor_role != "owner":
+                        return OrgError("forbidden",
+                                        "only the owner can transfer ownership"
+                                        ).payload()
+                    old = self._member_role(members, doc.get("owner"))
+                    if old:
+                        members[doc["owner"]]["role"] = "admin"
+                    doc["owner"] = uid
+                    self._write_org(org, doc)
+                elif uid == doc.get("owner"):
+                    return OrgError("forbidden",
+                                    "the owner cannot be demoted; transfer "
+                                    "ownership first").payload()
+                members[uid]["role"] = role
+                self._write_members(org, members)
+                self._audit(org, "member.role", actor, uid,
+                            {"role": role})
+                return {"ok": True, "org": org, "member": uid, "role": role}
+        except OrgError as exc:
+            return exc.payload()
+
+    def remove_member(self, org, actor, uid):
+        uid = str(uid or "")
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                actor_role = self._require(org, actor, "admin", doc=doc)
+                members = self._read_members(org)
+                if uid not in members:
+                    return OrgError("not_member",
+                                    "%s is not a member" % uid).payload()
+                if uid == doc.get("owner"):
+                    return OrgError("forbidden",
+                                    "the owner cannot be removed; transfer "
+                                    "ownership first").payload()
+                target = self._member_role(members, uid)
+                if (target == "admin" and actor_role != "owner"
+                        and uid != actor):
+                    return OrgError("forbidden",
+                                    "only the owner can remove an admin"
+                                    ).payload()
+                del members[uid]
+                self._write_members(org, members)
+                self._audit(org, "member.remove", actor, uid,
+                            {"role": target})
+                return {"ok": True, "org": org, "removed": uid}
+        except OrgError as exc:
+            return exc.payload()
+
+    def leave(self, org, actor):
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, doc=doc)
+                members = self._read_members(org)
+                if actor == doc.get("owner"):
+                    return OrgError("owner_must_transfer",
+                                    "transfer ownership before leaving"
+                                    ).payload()
+                members.pop(actor, None)
+                self._write_members(org, members)
+                self._audit(org, "member.leave", actor, actor, {})
+                return {"ok": True, "org": org, "left": actor}
+        except OrgError as exc:
+            return exc.payload()
+
+    # -- invites and join ---------------------------------------------
+    def create_invite(self, org, actor, role=DEFAULT_ROLE, email=None,
+                      expires_days=7, max_uses=1):
+        role = str(role or DEFAULT_ROLE)
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                if role not in ROLES or role == "owner":
+                    return OrgError("invalid_role",
+                                    "invite role must be viewer, member or admin"
+                                    ).payload()
+                try:
+                    days = max(1, min(int(expires_days), 90))
+                    uses = max(1, min(int(max_uses), 100))
+                except (TypeError, ValueError):
+                    return OrgError("invalid_invite",
+                                    "expires_days and max_uses must be numbers"
+                                    ).payload()
+                mail = str(email or "").strip().lower() or None
+                if mail and not _valid_email(mail):
+                    return OrgError("invalid_email",
+                                    "email is not an address").payload()
+                code = secrets.token_urlsafe(24)
+                inv_id = secrets.token_hex(8)
+                invites = self._read_invites(org)
+                invites[inv_id] = {
+                    "id": inv_id,
+                    "code_hash": hashlib.sha256(code.encode()).hexdigest(),
+                    "prefix": code[:8], "role": role, "email": mail,
+                    "created_by": actor, "created": _now(),
+                    "expires": time.strftime(
+                        "%Y-%m-%dT%H:%M:%SZ",
+                        time.gmtime(time.time() + days * 86400)),
+                    "max_uses": uses, "uses": 0, "accepted_by": [],
+                    "revoked": False}
+                self._write_invites(org, invites)
+                self._audit(org, "invite.create", actor, inv_id,
+                            {"role": role, "email": mail})
+                return {"ok": True, "org": org, "id": inv_id, "code": code,
+                        "role": role, "email": mail,
+                        "expires": invites[inv_id]["expires"],
+                        "max_uses": uses,
+                        "note": "the code is shown once; share it, do not store it"}
+        except OrgError as exc:
+            return exc.payload()
+
+    def invites(self, org, actor):
+        try:
+            self._require(org, actor, "admin")
+            rows = []
+            for inv in self._read_invites(org).values():
+                if not isinstance(inv, dict):
+                    continue
+                rows.append({k: inv.get(k) for k in
+                             ("id", "prefix", "role", "email", "created_by",
+                              "created", "expires", "max_uses", "uses",
+                              "accepted_by", "revoked")})
+            return {"ok": True, "org": org,
+                    "invites": sorted(rows, key=lambda r: str(r.get("created")))}
+        except OrgError as exc:
+            return exc.payload()
+
+    def revoke_invite(self, org, actor, invite):
+        invite = str(invite or "")
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                invites = self._read_invites(org)
+                hit = invites.get(invite)
+                if not isinstance(hit, dict):
+                    return OrgError("not_found", "no such invite").payload()
+                hit["revoked"] = True
+                self._write_invites(org, invites)
+                self._audit(org, "invite.revoke", actor, invite, {})
+                return {"ok": True, "org": org, "revoked": invite}
+        except OrgError as exc:
+            return exc.payload()
+
+    def accept_invite(self, code, actor):
+        actor = str(actor or "")
+        if not valid_uid(actor):
+            return OrgError("forbidden",
+                            "an authenticated person is required").payload()
+        digest = hashlib.sha256(str(code or "").encode()).hexdigest()
+        try:
+            names = sorted(os.listdir(self.orgs_root))
+        except OSError:
+            names = []
+        for org in names:
+            if not valid_org_id(org):
+                continue
+            try:
+                with _file_lock(self._lock_path(org)):
+                    doc = self._read_org(org)
+                    invites = self._read_invites(org)
+                    hit = next((inv for inv in invites.values()
+                                if isinstance(inv, dict)
+                                and inv.get("code_hash") == digest), None)
+                    if hit is None:
+                        continue
+                    if hit.get("revoked"):
+                        return OrgError("invite_revoked",
+                                        "this invite was revoked").payload()
+                    if _parse_when(hit.get("expires")) < time.time():
+                        return OrgError("invite_expired",
+                                        "this invite expired").payload()
+                    if int(hit.get("uses") or 0) >= int(hit.get("max_uses") or 1):
+                        return OrgError("invite_used",
+                                        "this invite has no uses left").payload()
+                    members = self._read_members(org)
+                    if actor in members:
+                        return OrgError("already_member",
+                                        "you are already a member of %s"
+                                        % org).payload()
+                    cap = int((doc.get("quota") or {}).get("max_members") or 0)
+                    if cap > 0 and len(members) >= cap:
+                        return OrgError("quota_exceeded",
+                                        "organisation member limit reached"
+                                        ).payload()
+                    mail = hit.get("email")
+                    if mail:
+                        prof = ProfileStore(self.root).get(actor)
+                        if str(prof.get("email") or "").lower() != mail:
+                            return OrgError(
+                                "invite_email_mismatch",
+                                "this invite is for another email address"
+                            ).payload()
+                    members[actor] = {"role": hit.get("role") or DEFAULT_ROLE,
+                                      "joined": _now(),
+                                      "invited_by": hit.get("created_by")}
+                    hit["uses"] = int(hit.get("uses") or 0) + 1
+                    hit.setdefault("accepted_by", []).append(actor)
+                    self._write_members(org, members)
+                    self._write_invites(org, invites)
+                    self._audit(org, "invite.accept", actor, hit.get("id"),
+                                {"role": members[actor]["role"]})
+                    return {"ok": True, "org": org, "user": actor,
+                            "role": members[actor]["role"]}
+            except OrgError:
+                continue
+        return OrgError("invite_invalid",
+                        "no invite matches that code").payload()
+
+    def join(self, org, actor, code=None):
+        actor = str(actor or "")
+        if not valid_uid(actor):
+            return OrgError("forbidden",
+                            "an authenticated person is required").payload()
+        if code:
+            return self.accept_invite(code, actor)
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                if doc.get("join_mode") != "open":
+                    return OrgError("invite_required",
+                                    "%s does not accept open joins" % org
+                                    ).payload()
+                members = self._read_members(org)
+                if actor in members:
+                    return OrgError("already_member",
+                                    "you are already a member of %s"
+                                    % org).payload()
+                cap = int((doc.get("quota") or {}).get("max_members") or 0)
+                if cap > 0 and len(members) >= cap:
+                    return OrgError("quota_exceeded",
+                                    "organisation member limit reached").payload()
+                members[actor] = {"role": DEFAULT_ROLE, "joined": _now(),
+                                  "invited_by": None}
+                self._write_members(org, members)
+                self._audit(org, "member.join", actor, actor, {})
+                return {"ok": True, "org": org, "user": actor,
+                        "role": DEFAULT_ROLE}
+        except OrgError as exc:
+            return exc.payload()
+
+    # -- settings, caps, secrets ---------------------------------------
+    def settings(self, org, actor):
+        try:
+            role = self._require(org, actor)
+            doc = self._read_org(org)
+            caps = _caps_report(self.org_dir(org))
+            return {"ok": True, "org": org, "role": role,
+                    "join_mode": doc.get("join_mode"),
+                    "settings": doc.get("settings") or {},
+                    "quota": doc.get("quota") or {},
+                    "caps": caps.get("caps") or {},
+                    "windows": caps.get("windows") or {},
+                    "defaults": caps.get("defaults") or {}}
+        except OrgError as exc:
+            return exc.payload()
+
+    def set_settings(self, org, actor, patch):
+        if not isinstance(patch, dict):
+            return OrgError("invalid_settings",
+                            "settings patch must be an object").payload()
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                changed = []
+                if "join_mode" in patch:
+                    mode = str(patch.get("join_mode") or "").lower()
+                    if mode not in JOIN_MODES:
+                        return OrgError("invalid_join_mode",
+                                        "join_mode must be invite, open or closed"
+                                        ).payload()
+                    doc["join_mode"] = mode
+                    changed.append("join_mode")
+                settings = dict(doc.get("settings") or {})
+                for key in ("default_scope",):
+                    if key in patch:
+                        value = str(patch.get(key) or "")
+                        if key == "default_scope" and value not in (
+                                "personal", "org"):
+                            return OrgError("invalid_settings",
+                                            "default_scope must be personal or org"
+                                            ).payload()
+                        settings[key] = value
+                        changed.append(key)
+                quota = dict(doc.get("quota") or {})
+                if "quota" in patch:
+                    if not isinstance(patch.get("quota"), dict):
+                        return OrgError("invalid_quota",
+                                        "quota must be an object").payload()
+                    for key in ("max_members", "turns_per_min",
+                                "turns_per_day"):
+                        if key in patch["quota"]:
+                            try:
+                                value = int(patch["quota"][key])
+                            except (TypeError, ValueError):
+                                return OrgError(
+                                    "invalid_quota",
+                                    "%s must be a whole number" % key
+                                ).payload()
+                            if value < 0 or value > 1000000:
+                                return OrgError("invalid_quota",
+                                                "%s is out of range" % key
+                                                ).payload()
+                            quota[key] = value
+                            changed.append("quota." + key)
+                caps = patch.get("caps")
+                caps_out = None
+                if caps is not None:
+                    if not isinstance(caps, dict):
+                        return OrgError("invalid_caps",
+                                        "caps must be an object").payload()
+                    ok, caps_out = _caps_set(caps, self.org_dir(org))
+                    if not ok:
+                        return {"ok": False, "code": "invalid_caps",
+                                "error": caps_out.get("error")
+                                or "invalid caps", "caps": caps_out}
+                    changed.append("caps")
+                doc["settings"] = settings
+                doc["quota"] = quota
+                self._write_org(org, doc)
+                self._audit(org, "org.settings", actor, org,
+                            {"changed": changed})
+                out = self.settings(org, actor)
+                if caps_out is not None:
+                    out["caps_result"] = caps_out
+                return out
+        except OrgError as exc:
+            return exc.payload()
+
+    def secrets_list(self, org, actor):
+        try:
+            self._require(org, actor, "admin")
+            data = _read_json(self._org_path(org, "secrets.json"), {})
+            rows = [{"name": name, "set": bool(value),
+                     "length": len(str(value))}
+                    for name, value in sorted(data.items())
+                    if SECRET_NAME_RE.match(str(name))]
+            return {"ok": True, "org": org, "secrets": rows,
+                    "note": "values are write-only"}
+        except OrgError as exc:
+            return exc.payload()
+
+    def secret_set(self, org, actor, name, value):
+        name = str(name or "")
+        if not SECRET_NAME_RE.match(name):
+            return OrgError("invalid_secret_name",
+                            "secret name must be letters, digits, dot, dash "
+                            "or underscore").payload()
+        if not isinstance(value, str) or not value:
+            return OrgError("invalid_secret",
+                            "secret value must be a non-empty string").payload()
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                path = self._org_path(org, "secrets.json")
+                data = _read_json(path, {})
+                data[name] = value
+                _atomic_json(path, data, mode=0o600)
+                self._audit(org, "secret.set", actor, name, {})
+                return {"ok": True, "org": org, "name": name, "set": True}
+        except OrgError as exc:
+            return exc.payload()
+
+    def secret_delete(self, org, actor, name):
+        name = str(name or "")
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                path = self._org_path(org, "secrets.json")
+                data = _read_json(path, {})
+                if name not in data:
+                    return OrgError("not_found",
+                                    "no such secret").payload()
+                del data[name]
+                _atomic_json(path, data, mode=0o600)
+                self._audit(org, "secret.delete", actor, name, {})
+                return {"ok": True, "org": org, "name": name, "deleted": True}
+        except OrgError as exc:
+            return exc.payload()
+
+    # -- quota ---------------------------------------------------------
+    def quota(self, org, actor):
+        try:
+            self._require(org, actor)
+            doc = self._read_org(org)
+            usage = _read_json(self._org_path(org, "usage.json"), {})
+            return {"ok": True, "org": org, "limits": doc.get("quota") or {},
+                    "usage": usage}
+        except OrgError as exc:
+            return exc.payload()
+
+    def consume_turn(self, org, actor):
+        """Count one organisation-scoped turn against its quota.
+
+        A viewer may read the organisation but not spend its turns as itself;
+        the counters are a fixed one-minute and one-day window, written under
+        the organisation lock so two server processes share one budget.
+        """
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                role = self._require(org, actor, doc=doc)
+                if ROLE_RANK.get(role, 0) < ROLE_RANK["member"]:
+                    return OrgError("forbidden",
+                                    "the viewer role cannot run org turns"
+                                    ).payload()
+                limits = doc.get("quota") or {}
+                now = int(time.time())
+                usage = _read_json(self._org_path(org, "usage.json"), {})
+                minute = usage.get("minute") if isinstance(
+                    usage.get("minute"), dict) else {}
+                day = usage.get("day") if isinstance(usage.get("day"),
+                                                     dict) else {}
+                if now - int(minute.get("start") or 0) >= 60:
+                    minute = {"start": now, "count": 0}
+                if day.get("key") != _today():
+                    day = {"key": _today(), "count": 0}
+                per_min = int(limits.get("turns_per_min") or 0)
+                per_day = int(limits.get("turns_per_day") or 0)
+                if per_min > 0 and int(minute.get("count") or 0) >= per_min:
+                    return OrgError(
+                        "rate_limited", "organisation turn rate exceeded",
+                        retry_after=max(1, 60 - (now - int(minute["start"])))
+                    ).payload()
+                if per_day > 0 and int(day.get("count") or 0) >= per_day:
+                    return OrgError(
+                        "rate_limited", "organisation daily turn limit reached",
+                        retry_after=3600).payload()
+                minute["count"] = int(minute.get("count") or 0) + 1
+                day["count"] = int(day.get("count") or 0) + 1
+                usage.update({"version": 1, "minute": minute, "day": day,
+                              "total": int(usage.get("total") or 0) + 1})
+                _atomic_json(self._org_path(org, "usage.json"), usage)
+                return {"ok": True, "org": org, "role": role,
+                        "remaining": {
+                            "minute": (None if per_min <= 0
+                                       else max(0, per_min - minute["count"])),
+                            "day": (None if per_day <= 0
+                                    else max(0, per_day - day["count"]))}}
+        except OrgError as exc:
+            return exc.payload()
+
+    def note_turn(self, org, actor, tool=None, status=None):
+        """One audit row for an org-scoped turn: which tool, which outcome.
+
+        Never the request text: an organisation's audit says who did what
+        kind of thing, and the records themselves already carry the content.
+        """
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor)
+                self._audit(org, "turn", actor, org,
+                            {"tool": tool, "status": status})
+                return {"ok": True, "org": org}
+        except OrgError as exc:
+            return exc.payload()
+
+    def scope(self, org, actor, for_turn=True):
+        """Where an org-scoped turn runs, after the membership check.
+
+        The caller gets the workspace principal and the settings directory;
+        it never gets to name either one itself. A viewer may read the shared
+        workspace (``for_turn=False``) but may not spend a turn as itself.
+        """
+        try:
+            role = self._require(org, actor)
+            if for_turn and ROLE_RANK.get(role, 0) < ROLE_RANK["member"]:
+                return OrgError("forbidden",
+                                "the viewer role cannot run org turns"
+                                ).payload()
+            return {"ok": True, "org": org, "role": role,
+                    "workspace_user": org_workspace(org),
+                    "settings_root": self.org_dir(org),
+                    "personal_user": str(actor), "for_turn": bool(for_turn)}
+        except OrgError as exc:
+            return exc.payload()
+
+
+class ProfileStore:
+    """A person's account profile and onboarding, under their own workspace."""
+
+    STEPS = ("profile", "org", "scope")
+
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+
+    def profile_path(self, uid):
+        if not valid_uid(uid):
+            raise OrgError("invalid_user", "invalid user id")
+        path = os.path.join(self.root, "users", uid, "profile.json")
+        if _inside(path, self.root) is None:
+            raise OrgError("invalid_user", "profile leaves the data root")
+        return path
+
+    def get(self, uid):
+        uid = str(uid or "")
+        try:
+            path = self.profile_path(uid)
+        except OrgError as exc:
+            return exc.payload()
+        data = _read_json(path, {})
+        if not data.get("id"):
+            data = _default_profile(uid)
+        return _public_profile(data)
+
+    def set(self, uid, display_name=None, email=None, locale=None,
+            timezone=None, onboarded=None):
+        uid = str(uid or "")
+        try:
+            path = self.profile_path(uid)
+        except OrgError as exc:
+            return exc.payload()
+        with _file_lock(path + ".lock"):
+            data = _read_json(path, {})
+            if not data.get("id"):
+                data = _default_profile(uid)
+            if display_name is not None:
+                name = str(display_name).strip()[:80]
+                if not name:
+                    return OrgError("invalid_name",
+                                    "display_name cannot be empty").payload()
+                data["display_name"] = name
+                data["onboarding"]["profile"] = True
+            if email is not None:
+                mail = str(email).strip().lower()
+                if mail and not _valid_email(mail):
+                    return OrgError("invalid_email",
+                                    "email is not an address").payload()
+                data["email"] = mail or None
+            if locale is not None:
+                data["locale"] = str(locale).strip()[:16] or None
+            if timezone is not None:
+                data["timezone"] = str(timezone).strip()[:64] or None
+            if onboarded is not None:
+                data["onboarded"] = bool(onboarded)
+            data["updated"] = _now()
+            _atomic_json(path, data)
+            return {"ok": True, "profile": _public_profile(data)}
+
+    def onboarding(self, uid):
+        uid = str(uid or "")
+        prof = self.get(uid)
+        if not prof.get("id"):
+            return prof
+        steps = dict(prof.get("onboarding") or {})
+        complete = bool(prof.get("onboarded")) or all(
+            steps.get(step) for step in self.STEPS)
+        return {"ok": True, "user": uid, "profile": prof,
+                "steps": steps, "required": list(self.STEPS),
+                "complete": complete}
+
+    def complete_step(self, uid, step, value=None):
+        step = str(step or "")
+        if step not in self.STEPS:
+            return OrgError("invalid_step",
+                            "step must be one of %s"
+                            % ", ".join(self.STEPS)).payload()
+        out = self.set(uid, onboarded=None)
+        if not out.get("ok"):
+            return out
+        path = self.profile_path(uid)
+        with _file_lock(path + ".lock"):
+            data = _read_json(path, {})
+            if not data.get("id"):
+                data = _default_profile(str(uid))
+            if step == "profile":
+                name = str(value or data.get("display_name") or "").strip()
+                if not name or name == str(uid):
+                    return OrgError("invalid_name",
+                                    "a display name is required").payload()
+                data["display_name"] = name[:80]
+            elif step == "org":
+                data["onboarding"]["org"] = True
+                data["onboarding"]["org_choice"] = str(value or "skip")[:40]
+            elif step == "scope":
+                scope = str(value or "personal").lower()
+                if scope not in ("personal", "org"):
+                    return OrgError("invalid_scope",
+                                    "scope must be personal or org").payload()
+                data["default_scope"] = scope
+                data["onboarding"]["scope"] = True
+            data["onboarding"]["profile"] = True
+            if all(data["onboarding"].get(s) for s in self.STEPS):
+                data["onboarded"] = True
+            data["updated"] = _now()
+            _atomic_json(path, data)
+        return {"ok": True, "profile": _public_profile(data),
+                "complete": bool(data.get("onboarded"))}
+
+
+def _default_profile(uid):
+    now = _now()
+    return {"version": 1, "id": uid, "display_name": uid, "email": None,
+            "locale": None, "timezone": None, "created": now, "updated": now,
+            "onboarded": False,
+            "onboarding": {"profile": False, "org": False, "scope": False}}
+
+
+def _public_profile(data):
+    out = {k: data.get(k) for k in
+           ("id", "display_name", "email", "locale", "timezone", "created",
+            "updated", "onboarded", "default_scope", "onboarding")}
+    return out
+
+
+def _public_org(doc):
+    return {k: doc.get(k) for k in
+            ("id", "name", "slug", "owner", "created", "updated", "join_mode",
+             "settings", "quota", "deleted")}
+
+
+def _valid_email(value):
+    return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(value or "")))
+
+
+def is_platform_admin(uid):
+    """Whether this person may administer the installation itself.
+
+    The same REBAR_ADMIN_USERS list the HTTP surface uses, with the same
+    single-user default (the chat user), read here so the tool server can
+    answer without the HTTP process.
+    """
+    raw = os.environ.get("REBAR_ADMIN_USERS") or ""
+    names = {part.strip() for part in raw.split(",") if part.strip()}
+    if not names:
+        names = {os.environ.get("REBAR_CHAT_USER") or "default"}
+    return str(uid or "") in names
+
+
+# -- harness caps ----------------------------------------------------------
+def _caps():
+    from core_py import harness_caps
+    return harness_caps
+
+
+def _caps_report(org_dir):
+    try:
+        caps = _caps()
+    except Exception:
+        return {}
+    try:
+        report = caps.report(org_dir)
+        windows = caps.windows(org_dir)
+        defaults = {cap.name: cap.spec()
+                    for cap in caps.CAPS if cap.auto}
+    except Exception:
+        return {}
+    return {"caps": report.get("caps") or {}, "windows": windows,
+            "defaults": defaults}
+
+
+def _caps_set(values, org_dir):
+    try:
+        caps = _caps()
+    except Exception:
+        return False, {"error": "the harness caps module is not available"}
+    try:
+        return caps.set_caps(values, org_dir)
+    except Exception as exc:  # noqa: BLE001 - a refusal is data here
+        return False, {"error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def effective_org_caps(org_dir):
+    """The caps a turn in this organisation runs with, defaults included."""
+    got = _caps_report(org_dir)
+    if not got:
+        return {}
+    return {"caps": got.get("caps") or {}, "windows": got.get("windows") or {}}
