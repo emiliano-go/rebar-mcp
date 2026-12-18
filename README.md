@@ -20,6 +20,27 @@ This repository owns the capability layer of REBAR:
   engine in-process.
 - `rebar_mcp_server/declarations.py` — `load_registry()` and `mcp_tools()`:
   the MCP manifest generated from the registry.
+- `rebar_mcp_server/testing.py` — the documented local seam for tests that
+  must monkeypatch an engine instance (a spy, a flag, a module clock). It
+  composes the same engine the server composes, in process; the shipped path
+  stays MCP, because the wire carries JSON and not callables.
+
+## What crosses the wire
+
+The MCP boundary carries JSON only. Two things therefore travel as data
+instead of as objects:
+
+- **A policy.** `AccessPolicy.to_spec()` describes it and
+  `core_py.rebar_access.policy_from_spec()` rebuilds it in the server. A
+  client may also send `{"rules": ...}`, `{"file": path}` or
+  `{"module": ..., "factory": ...}`. A policy with no spec form is refused
+  unless the server can load it from `REBAR_POLICY`/`REBAR_POLICY_FILE`;
+  it is never silently dropped. The same environment loads the turn hooks
+  (`REBAR_HOOKS`), which are callables too.
+
+`on_event`/`on_token` callbacks remain local observers: they are not sent
+through the wire, and the turn's returned result is the same with or without
+them.
 
 ## Where the rules live
 
@@ -46,4 +67,14 @@ started by hand for a normal REBAR turn.
 python3 tests/test_tools_only.py       # declaration contract
 python3 tests/test_all_tools.py        # every record tool through the engine
 python3 tests/test_mcp_roundtrip.py    # client -> MCP -> engine, all capabilities
+python3 tests/test_policy_wire.py      # a policy crosses as data and is enforced
+python3 tests/test_hooks_env.py        # REBAR_HOOKS installs in the server
+python3 tests/test_goal_layer.py       # goal reconcile, on the local seam
+python3 tests/test_multisource_seams.py # scan seams the wire cannot carry
+python3 tests/test_command_definition.py
+python3 tests/test_organ_python_perf.py
+python3 tests/bench_mcp_overhead.py    # 20-prompt parity + interleaved latency
 ```
+
+Set `REBAR_HOME` to the rebar checkout (or place it beside this one) when
+running them; the rules layer and the MCP proxy live there.
