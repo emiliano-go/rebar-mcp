@@ -103,6 +103,29 @@ def _allowed_roots():
     return out
 
 
+def _users_roots():
+    """The ``users/`` trees a data root may hold, for the layout check.
+
+    Only the roots the process was configured with count. The scratch
+    directory is deliberately left out: it is served so a test can open a
+    throwaway workspace, not because everything under it is one deployment.
+    """
+    roots = [_paths.data_root()]
+    for name in ("REBAR_DATA_ROOT", "REBAR_TOOL_DATA"):
+        value = os.environ.get(name)
+        if value:
+            roots.append(value)
+    roots.extend(part for part in
+                 os.environ.get("REBAR_MCP_ALLOWED_ROOTS", "").split(os.pathsep)
+                 if part)
+    out = []
+    for root in roots:
+        real = os.path.realpath(os.path.join(os.path.abspath(root), "users"))
+        if real not in out:
+            out.append(real)
+    return out
+
+
 def _inside(path, roots):
     real = os.path.realpath(os.path.abspath(path))
     for root in roots:
@@ -143,13 +166,29 @@ def _check_open(cfg):
         if real is None:
             raise ValueError(
                 "data root is outside the roots this process serves")
-        # The multi-user layout is <root>/users/<name>: a session may not name
-        # one user and open another's directory.
-        parent = os.path.dirname(real)
-        if os.path.basename(parent) == "users" \
-                and os.path.basename(real) != user:
+        # The multi-user layout is <root>/users/<name>/: `data` is the root
+        # that HOLDS users/, never a workspace inside it. Anything under a
+        # users/ tree would make the session create its workspace (and read
+        # the archives beside it) inside somebody else's directory; the old
+        # check only caught the exact <root>/users/<other> shape, so
+        # <root>/users/<other>/nested passed.
+        inside_users = None
+        for users_root in _users_roots():
+            try:
+                if os.path.commonpath([real, users_root]) == users_root:
+                    inside_users = users_root
+            except ValueError:
+                continue
+            if inside_users is not None:
+                break
+        if inside_users is not None:
+            first = os.path.relpath(real, inside_users).split(os.sep)[0]
+            if first != user:
+                raise ValueError(
+                    "data root belongs to another user than the session names")
             raise ValueError(
-                "data root belongs to another user than the session names")
+                "data root must be the root that holds users/, not a "
+                "workspace inside it")
     if (org_of_workspace(user) is not None
             and cfg.get("settings_root") is None):
         raise ValueError(
@@ -194,9 +233,28 @@ def _check_open(cfg):
                 os.path.realpath(p) for p in allowed if p}:
             raise ValueError(
                 "registry_file is not this process's registry")
+    policy = cfg.get("policy")
+    if isinstance(policy, dict):
+        # A policy is code or a file the server then trusts. A session may
+        # describe rules as data, but it may not make the server import a
+        # module or read a policy file from outside its own workspace.
+        if policy.get("module") is not None or policy.get("factory") is not None:
+            raise ValueError(
+                "a session may not load a policy module; set REBAR_POLICY "
+                "in the deployment environment instead")
+        if policy.get("file") is not None:
+            target = os.path.realpath(os.path.abspath(str(policy["file"])))
+            if data is not None:
+                workspace = os.path.join(real, "users", user)
+            else:
+                workspace = os.path.join(
+                    os.path.realpath(_paths.data_root()), "users", user)
+            if _inside(target, [workspace]) is None:
+                raise ValueError(
+                    "policy file is outside this session's workspace")
 
 
-def _stage_files(files):
+def _stage_files(files, ctl=None):
     """Copy inbound (name, path) uploads into one private read-only directory.
 
     The MCP `files` argument names host paths directly, unlike the HTTP path
@@ -207,6 +265,10 @@ def _stage_files(files):
     also be inside a root this process serves, which is the containment the
     HTTP path gets from its digest.
     @param files - validated [name, path] pairs.
+    @param ctl - the session controller the turn belongs to. In strict mode
+        an inbound path must be inside that session's own workspace: every
+        served root includes the whole multi-user data root, so accepting any
+        of them let one member stage another's file.
     @returns ([(name, staged_path)], directory) - the caller removes the
         directory after the turn.
     @throws ValueError when a path is outside the served roots, is not a
@@ -218,6 +280,8 @@ def _stage_files(files):
         raise ValueError("at most %d files are accepted per turn"
                          % FILES_MAX_COUNT)
     roots = _allowed_roots() if STRICT else None
+    workspace = (os.path.realpath(os.path.abspath(ctl.data))
+                 if ctl is not None else None)
     directory = tempfile.mkdtemp(prefix="rebar-mcp-files-")
     staged = []
     total = 0
@@ -236,6 +300,20 @@ def _stage_files(files):
                     raise ValueError(
                         "file %r is outside the roots this process serves"
                         % (name,))
+                if workspace is not None:
+                    # A served root is not a licence to read a colleague's
+                    # workspace: the multi-user data root is one of them.
+                    for users_root in _users_roots():
+                        try:
+                            shared = (os.path.commonpath([real, users_root])
+                                      == users_root)
+                        except ValueError:
+                            shared = False
+                        if shared and os.path.commonpath(
+                                [real, workspace]) != workspace:
+                            raise ValueError(
+                                "file %r is in another user's workspace"
+                                % (name,))
             else:
                 real = os.path.realpath(path)
             if not os.path.exists(real):
@@ -465,7 +543,7 @@ def tool_handle(args):
                     or not all(isinstance(x, str) and x for x in f)):
                 raise ValueError("files entries must be [name, path] strings")
             clean.append((f[0], f[1]))
-        staged, directory = _stage_files(clean)
+        staged, directory = _stage_files(clean, ctl)
         kw["files"] = staged
     else:
         directory = None

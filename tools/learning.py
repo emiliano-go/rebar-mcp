@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import re
+import tempfile
 import time
 
 
@@ -12,6 +13,39 @@ from core_py.shared import REQ_FIELDS, _now_iso
 
 
 class LearningMixin:
+    def _private_json(self, path, doc, dir_mode=0o700):
+        """Replace one JSON document atomically, readable only by its owner.
+
+        The organisation layer is shared by every member of one OS account,
+        so a file mode from the process umask is still a disclosure to every
+        other local user when that umask is 022. A unique temporary file is
+        used instead of a fixed `.tmp`: two members consolidating at the same
+        moment used to write into the same temporary file and one of them
+        replaced a half-written document.
+        """
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, mode=dir_mode or 0o700, exist_ok=True)
+            if dir_mode is not None:
+                try:
+                    os.chmod(parent, dir_mode)
+                except OSError:
+                    pass
+        fd, tmp = tempfile.mkstemp(prefix=".org-", suffix=".tmp",
+                                  dir=parent or ".")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                json.dump(doc, fh, indent=1)
+                fh.write("\n")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
     def _modifier_kind(self, tool, word):
         """What a modifier is: "material", "describing", or None.
 
@@ -370,11 +404,7 @@ class LearningMixin:
         parent = os.path.dirname(p)
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump(d, fh, indent=1, sort_keys=True)
-            fh.write("\n")
-        os.replace(tmp, p)
+        self._private_json(p, dict(sorted(d.items())), dir_mode=None)
 
     def _org_name(self):
         """Which organisation this workspace belongs to, or None.
@@ -612,14 +642,7 @@ class LearningMixin:
             cands.append({"word": w, "users": len(who), "uses": uses[w],
                           "lineage": sorted(who)})
         p = self._org_pending_path()
-        d = os.path.dirname(p)
-        if d and not os.path.isdir(d):
-            os.makedirs(d, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump({"candidates": cands}, fh, indent=1)
-            fh.write("\n")
-        os.replace(tmp, p)
+        self._private_json(p, {"candidates": cands})
         return {"org": self._org_name(), "reason": None,
                 "rows": len(rows), "considered": len(uses),
                 "min_users": mu, "min_uses": mn,
@@ -656,11 +679,7 @@ class LearningMixin:
                                      (hit.get("lineage") or []))}
         self._org_save(ents)
         rest = [c for c in cands if str(c.get("word")) != w]
-        tmp = p + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump({"candidates": rest}, fh, indent=1)
-            fh.write("\n")
-        os.replace(tmp, p)
+        self._private_json(p, {"candidates": rest})
         return {"ok": True, "word": w, "users": ents[w]["users"],
                 "uses": ents[w]["uses"], "lineage": ents[w]["lineage"]}
 
@@ -683,15 +702,8 @@ class LearningMixin:
         p = self._org_phrasing_path()
         if not p:
             return
-        d = os.path.dirname(p)
-        if d and not os.path.isdir(d):
-            os.makedirs(d, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump({"version": 1, "words": dict(sorted(ents.items()))},
-                      fh, indent=1)
-            fh.write("\n")
-        os.replace(tmp, p)
+        self._private_json(p, {"version": 1,
+                               "words": dict(sorted(ents.items()))})
 
     def org_report(self):
         """What the layer holds, for the operator command."""
@@ -743,17 +755,10 @@ class LearningMixin:
         p = self._org_routines_path()
         if not p:
             return
-        parent = os.path.dirname(p)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump({"version": 1,
-                       "derived": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                       "routines": dict(sorted((routines or {}).items()))},
-                      fh, indent=1)
-            fh.write("\n")
-        os.replace(tmp, p)
+        self._private_json(p, {"version": 1,
+                               "derived": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                               "routines": dict(sorted(
+                                   (routines or {}).items()))})
 
     def _routine_is_stale(self, entry):
         return self._stale(entry, self.ROUTINE_DAYS)
