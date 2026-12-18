@@ -29,7 +29,8 @@ class WordbanksMixin:
         LABEL_STOP = set("""a an the and or of to for with by from in at on into
         over under about my our your their his her its me i we us you it this
         that these those some any no not yes please thanks ok okay also just
-        very really oh hey""".split())
+        very really oh hey
+        titled called named saying""".split())
 
         NOVEL_ANCHORS = {"to", "for", "on", "in", "at", "from", "onto", "off",
                          "dose", "list",

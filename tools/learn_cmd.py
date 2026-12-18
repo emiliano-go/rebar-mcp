@@ -253,8 +253,11 @@ class LearnCmdMixin:
         to .rebar/session_context.json; this is the organ-side read path
         so the engine can answer "what did I just say" and resolve
         referents ("the second one") from the same memory the referent
-        resolver uses. With no session_id, returns the most recent turns
-        across all sessions, newest last.
+        resolver uses. Without a session_id there is no conversation to
+        speak for: the store holds every session on the machine, and
+        merging them answered a brand-new process with turns it never
+        said. So an unnamed caller gets nothing rather than a stranger's
+        recap - the HTTP surface always stamps an id.
         """
         try:
             import session_context as _sc
@@ -273,12 +276,7 @@ class LearnCmdMixin:
         if session_id:
             rows = list(data.get(session_id) or [])
         else:
-            rows = []
-            for sid_rows in data.values():
-                if isinstance(sid_rows, list):
-                    rows.extend(r for r in sid_rows
-                                if isinstance(r, dict))
-            rows.sort(key=lambda r: r.get("ts", 0))
+            return []
         out = []
         for r in rows[-limit:]:
             if r.get("user"):
@@ -542,7 +540,8 @@ class LearnCmdMixin:
                 return {"status": "done", "tool": "learn",
                         "action": "session_context",
                         "session": sid or "",
-                        "reply": "no earlier turns in this session yet"}
+                        "reply": "no earlier turns recorded in this "
+                                 "session yet"}
             lines = ["%s: %s" % (role, t) for role, t in turns]
             return {"status": "done", "tool": "learn",
                     "action": "session_context",
