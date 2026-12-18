@@ -11,6 +11,7 @@ class WordbanksMixin:
         can could would should will just really very oh hey please thanks ok
         okay my our their his her some any buy get need want today tomorrow
         yesterday next week
+        down up off out over
         month day time morning afternoon evening night stuff thing things
         the a an and or of to in at on for with by from as is are was were
         be been not no yes new one two also about into over under after
