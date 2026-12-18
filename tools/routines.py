@@ -523,6 +523,12 @@ class RoutinesMixin:
             if not fn:
                 continue
             v = fn(target)
+            if v is None and ftype == "place":
+                # a place extractor wants its preposition ("in Berlin"), but
+                # an edit target is already the value: "move Ana to Berlin"
+                # named the city and nothing else. Adding the frame here
+                # keeps create extraction unchanged.
+                v = fn("in " + target)
             if v is not None:
                 changes = {f: v}
                 # "to Monday at 9am" names a day AND a clock; taking only the
