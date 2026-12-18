@@ -211,14 +211,18 @@ class LearnCmdMixin:
         referents ("the second one") from the same memory the referent
         resolver uses. The store is shared by every workspace, so every
         read is scoped to this instance's user: the same session id from
-        another workspace is another conversation, and with no session_id
-        only this user's turns are returned, newest last.
+        another workspace is another conversation. With no session_id the
+        caller's own session (``self.session_id``) is read, or - when even
+        that is unnamed - this user's own turns, newest last; never every
+        session in the store, because another conversation is another
+        user's data.
         """
         sep = "\x1f"  # session_context._KEY_SEP: user, separator, session id
         try:
             import session_context as _sc
-            rows = (_sc.recent_rows(session_id, limit=limit, user=self.user)
-                    if session_id
+            sid = session_id or getattr(self, "session_id", None)
+            rows = (_sc.recent_rows(sid, limit=limit, user=self.user)
+                    if sid
                     else _sc.user_rows(self.user, limit=limit))
             path = _sc.STORE
         except Exception:
@@ -248,9 +252,9 @@ class LearnCmdMixin:
             return []
         if not isinstance(data, dict):
             return []
-        if session_id:
-            rows = list(data.get("%s%s%s" % (self.user, sep, session_id))
-                        or [])
+        sid = session_id or getattr(self, "session_id", None)
+        if sid:
+            rows = list(data.get("%s%s%s" % (self.user, sep, sid)) or [])
         else:
             rows = []
             prefix = "%s%s" % (self.user, sep)
@@ -261,6 +265,8 @@ class LearnCmdMixin:
                     rows.extend(r for r in sid_rows
                                 if isinstance(r, dict))
             rows.sort(key=lambda r: r.get("ts", 0))
+        rows = [r for r in rows if isinstance(r, dict)
+                and r.get("owner") in (None, getattr(self, "user", None))]
         out = []
         for r in rows[-limit:]:
             if r.get("user"):
