@@ -158,6 +158,14 @@ _RESEARCH_INTENT_RE = re.compile(
     r"analys[ey]|analysing|latest|news|trend|statistic|statistics|"
     r"history of|what happened|current events|research papers?|papers?|"
     r"search the web|search online|web search)\b", re.I)
+# The language names inside _CODE_INTENT_RE, on their own: naming a language
+# is not by itself asking for code (see _docs_non_doc_intent).
+_LANG_NAME_RE = re.compile(
+    r"\b(?:python|javascript|typescript|golang|rust|java|c\+\+|ruby|php|"
+    r"swift|kotlin|haskell|sql|bash|shell|perl|lua|regex)\b", re.I)
+_KNOWLEDGE_LEAD_RE = re.compile(
+    r"\s*(?:what|why|how|when|where|who|which|whose|does|do|did|is|are|"
+    r"was|were|can|could|should|would|explain|describe|tell\s+me)\b", re.I)
 
 # "what does `cat` do" / "what does echo do" / "what is cat": a question about
 # one command, where a quoted name counts as the subject. Without this the
@@ -214,12 +222,26 @@ _DOC_CODE_LANG = {".py": "python", ".sh": "bash", ".bash": "bash",
 
 
 def _docs_non_doc_intent(text):
-    """True when the turn clearly belongs to the code or research lane."""
+    """True when the turn clearly belongs to the code or research lane.
+
+    A language NAME alone is not a code request. With Python docs ingested,
+    "why are mutable default arguments dangerous in python" is a knowledge
+    question the archive can answer, and vetoing it on the word "python"
+    made it abstain. An imperative ask ("write a python function") still
+    carries a code shape after the language names are set aside, and a turn
+    with no question lead ("python sort list") stays with the code lane.
+    """
     if not text:
         return False
     low = text.lower()
-    return bool(_CODE_INTENT_RE.search(low)
-                or _RESEARCH_INTENT_RE.search(low))
+    if _RESEARCH_INTENT_RE.search(low):
+        return True
+    if not _CODE_INTENT_RE.search(low):
+        return False
+    without_langs = _LANG_NAME_RE.sub(" ", low)
+    if _CODE_INTENT_RE.search(without_langs):
+        return True
+    return not _KNOWLEDGE_LEAD_RE.match(low)
 
 
 
@@ -2983,18 +3005,25 @@ class DocsMixin:
                 "that", "this", "about", "does", "have", "been", "were"}
         words = [w for w in re.findall(r"[a-z0-9]{4,}", q.lower())
                  if w not in stop]
-        picked, used = [], []
-        for tx, fname in spans:
+        # Score every candidate sentence by how many question words it
+        # shares before picking: the first span retrieved is not always the
+        # one that answers ("what time does the harbour release train leave"
+        # retrieved the Bash manual above the note that says it, and a lone
+        # shared "time" beat four shared words). Ties keep retrieval order.
+        cands = []
+        for rank, (tx, fname) in enumerate(spans):
             body = tx.split("\n", 1)[1] if "\n" in tx else tx
             for s in re.split(r"(?<=[.!?])\s+", body.replace("\n", " ")):
                 s = s.strip()
-                if s and any(w in s.lower() for w in words):
-                    picked.append(s)
-                    used.append((tx, fname))
-                    if len(picked) >= 3:
-                        break
-            if len(picked) >= 3:
-                break
+                if not s:
+                    continue
+                low_s = s.lower()
+                score = sum(1 for w in words if w in low_s)
+                if score:
+                    cands.append((score, -rank, s, (tx, fname)))
+        cands.sort(key=lambda c: (c[0], c[1]), reverse=True)
+        picked = [c[2] for c in cands[:3]]
+        used = [c[3] for c in cands[:3]]
         if not picked:
             return ("abstain",
                     "unknown question type: retrieved spans share no "
