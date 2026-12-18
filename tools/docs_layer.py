@@ -325,11 +325,14 @@ def _docs_explain_lines(snippet, lang):
         elif re.match(r"for\s+\w+\s+in\b", t):
             out.append("- `%s` — loop over each item in the list that "
                        "follows `in`." % t)
+        elif re.match(r"def\s+\w+\s*\(", t):
+            # before the generic block branch: a def line ends in ":" too,
+            # but "opens a block" is not what a reader needs to hear about
+            # a function definition
+            out.append("- `%s` — defines a function you can call later." % t)
         elif t.endswith((":", "then", "do")) and re.match(r"(for|if|while|def|case)\b", t):
             out.append("- `%s` — opens a block that runs the indented "
                        "lines beneath it." % t)
-        elif re.match(r"def\s+\w+\s*\(", t):
-            out.append("- `%s` — defines a function you can call later." % t)
         elif re.match(r"(print|echo)\b", t):
             out.append("- `%s` — writes its text to the output." % t)
         elif re.match(r"return\b", t):
@@ -2885,6 +2888,46 @@ class DocsMixin:
                     dstatus, dvalue, dspan = "abstain", "", None
                 if dstatus != "abstain" and dvalue:
                     status, value, span = "answer", dvalue, dspan
+        if status == "answer" and value:
+            # A definition question is about its SUBJECT. Retrieval can
+            # answer on the strength of the language name alone ("python"
+            # appears in unittest.md), which is no evidence that the
+            # document defines "zorblax". Require one content word of the
+            # subject in the cited material; otherwise the definition path
+            # (organ) keeps the turn and gives its honest refusal.
+            try:
+                from organ.consumer.consumer_answer import definition_subject
+            except Exception:
+                definition_subject = None
+            _subj = definition_subject(q) if definition_subject else None
+            if _subj:
+                _sw = [w for w in re.findall(r"[a-z0-9]{3,}", _subj.lower())
+                       if w not in JOIN_STOP
+                       and not _LANG_NAME_RE.fullmatch(w)]
+                if _sw:
+                    _hay = " ".join((
+                        str(value), str(span),
+                        str(self.docs.get("source") or ""))).lower()
+                    _htoks = re.findall(r"[a-z0-9]{3,}", _hay)
+
+                    def _ident(w):
+                        # Q12 and Q012 are the same identifier: the archive
+                        # pads, the person does not (or the other way round)
+                        return re.sub(r"(?<=[a-z])0+(\d)", r"\1", w)
+
+                    def _shares(w):
+                        nw = _ident(w)
+                        if w in _hay or nw in _hay:
+                            return True
+                        return any(
+                            _ident(t) == nw
+                            or (len(w) >= 5 and (t.startswith(w[:5])
+                                                 or w.startswith(t[:5])))
+                            for t in _htoks)
+
+                    if not any(_shares(w) for w in _sw):
+                        status = "abstain"
+                        value, span = "no subject match", None
         if status == "abstain" and not memory_only and "code" in q.lower():
             # A code question reaches this layer only because no record tool
             # matched it, and the archive is prose: quoting a manual passage
