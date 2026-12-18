@@ -209,8 +209,10 @@ class LearnCmdMixin:
         to .rebar/session_context.json; this is the organ-side read path
         so the engine can answer "what did I just say" and resolve
         referents ("the second one") from the same memory the referent
-        resolver uses. With no session_id, returns the most recent turns
-        across all sessions, newest last.
+        resolver uses. With no session_id, reads the caller's own session
+        (``self.session_id``), or the newest bucket only when even that is
+        unnamed - never every session in the store, because the file is
+        shared and another conversation is another user's data.
         """
         try:
             import session_context as _sc
@@ -226,15 +228,25 @@ class LearnCmdMixin:
             return []
         if not isinstance(data, dict):
             return []
-        if session_id:
-            rows = list(data.get(session_id) or [])
+        sid = session_id or getattr(self, "session_id", None)
+        if sid:
+            raw_rows = data.get(sid) or []
         else:
-            rows = []
-            for sid_rows in data.values():
-                if isinstance(sid_rows, list):
-                    rows.extend(r for r in sid_rows
-                                if isinstance(r, dict))
-            rows.sort(key=lambda r: r.get("ts", 0))
+            # No conversation is named. Read the newest bucket only -
+            # the old behaviour merged every session in the store, and a
+            # caller with no session has no claim on anyone else's turns.
+            newest, newest_ts = None, -1.0
+            for key, value in data.items():
+                if not isinstance(value, list) or not value:
+                    continue
+                ts = max((r.get("ts") or 0) for r in value
+                         if isinstance(r, dict))
+                if ts >= newest_ts:
+                    newest, newest_ts = key, ts
+            raw_rows = (data.get(newest) or []) if newest else []
+        rows = [r for r in raw_rows
+                if isinstance(r, dict)
+                and r.get("owner") in (None, getattr(self, "user", None))]
         out = []
         for r in rows[-limit:]:
             if r.get("user"):
