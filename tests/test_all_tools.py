@@ -13,6 +13,13 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# rebar's tool_system holds modules core_py imports (trace_render), so a
+# REBAR_HOME checkout has to contribute both roots, not just the top one.
+REBAR_HOME = os.environ.get("REBAR_HOME") or os.path.join(
+    os.path.dirname(ROOT), "rebar")
+for _p in (os.path.join(REBAR_HOME, "tool_system"), REBAR_HOME):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 import rebar_mcp_server.records as server  # noqa: E402
 import rebar_mcp_server.engine as tool_ctl  # noqa: E402
 
