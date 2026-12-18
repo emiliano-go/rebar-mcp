@@ -854,10 +854,12 @@ class RoutinesMixin:
             return {"org": None, "reason": "no org configured",
                     "routines": 0, "written": None}
         base = os.path.join(self.root, "users")
-        try:
-            uids = sorted(os.listdir(base))
-        except Exception:
-            uids = []
+        uids = self._org_member_uids()
+        if uids is None:
+            try:
+                uids = sorted(os.listdir(base))
+            except Exception:
+                uids = []
         today = time.strftime("%Y-%m-%d")
         out = {}
         for uid in uids:
