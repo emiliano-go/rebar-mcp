@@ -74,8 +74,20 @@ def _digest(payload):
 
 
 def _ops(args):
-    ops = args.get("ops")
-    return ops if isinstance(ops, dict) and ops else None
+    """The structured options, or None when the call did not carry any.
+
+    A present but non-object `ops` is refused rather than ignored: a client
+    that sent a string or a list made a mistake, and dropping it silently ran
+    the call as if no options had been asked for at all - a query with no
+    filter looks like a working filter that matched everything.
+    """
+    if "ops" not in args or args.get("ops") is None:
+        return None
+    ops = args["ops"]
+    if not isinstance(ops, dict):
+        raise ValueError("ops must be an object, got %s"
+                         % type(ops).__name__)
+    return ops or None
 
 
 def _workspace_path(ctl, path, what):
@@ -565,7 +577,10 @@ def call(ctl, spec, args):
     carries `ops` enters here, and then it is answered as data rather than as
     a sentence so nothing is silently reinterpreted.
     """
-    ops = _ops(args)
+    try:
+        ops = _ops(args)
+    except ValueError as e:
+        return _err(e)
     if ops is None:
         return None
     action = args.get("action")

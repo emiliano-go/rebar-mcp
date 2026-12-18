@@ -185,6 +185,11 @@ def call(ctrl, name, args):
         if want == "create":
             try:
                 expanded = batch_create.maybe_handle(ctrl, spec, args)
+            except ValueError as e:
+                # a shape error in the caller's arguments, said in its own
+                # words; the generic line below is for the unexpected
+                return {"content": [{"type": "text", "text": str(e)}],
+                        "isError": True}
             except Exception as e:             # pragma: no cover - defensive
                 return {"content": [{"type": "text",
                                      "text": "the list could not be read: %s"

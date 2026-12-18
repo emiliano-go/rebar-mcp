@@ -2522,11 +2522,27 @@ class LearnCmdMixin:
             sep_len = 5
             sep_is_and = True
             if at < 0:
+                # A semicolon between two complete commands is the most
+                # explicit compound there is: "spent 5 on coffee; add milk"
+                # is two requests. It used to stay one turn and the first
+                # tool answered it, dropping the second request in silence.
+                # Both sides must route before it splits, so a semicolon in
+                # prose or in a note body is still just punctuation.
+                m = re.search(r";\s+", text)
+                if m:
+                    left = text[:m.start()].strip()
+                    right = text[m.end():].strip()
+                    lt = self.route(left) if left else None
+                    rt = self.route(right) if right else None
+                    if lt is not None and not isinstance(lt, dict) \
+                            and rt is not None and not isinstance(rt, dict):
+                        at, sep_len, sep_is_and = (m.start(),
+                                                   len(m.group(0)), False)
                 # No "and", but a comma before an explicit verb still joins
                 # two requests. Hand both halves back as clauses rather than
                 # letting the first one's tool read the second one's words as
                 # its own arguments.
-                m = _COMPOUND_COMMA_RE.search(text)
+                m = _COMPOUND_COMMA_RE.search(text) if at < 0 else None
                 if m:
                     left = text[:m.start()].strip()
                     right = text[m.end():].strip()

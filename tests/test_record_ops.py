@@ -249,6 +249,29 @@ gate("a meeting with a stored person records the relation id",
      and (r.get("record") or {}).get("who_id") == created.get("id"),
      r.get("record"))
 
+# --- hostile argument shapes are refused, never silently ignored ----------
+res, _ = m.raw_tool("contacts", session=sid, action="query", ops="x")
+gate("a non-object ops is refused", res.get("isError"))
+res, _ = m.raw_tool("contacts", session=sid, action="query", ops=[])
+gate("a list ops is refused", res.get("isError"))
+res, _ = m.raw_tool("contacts", session=sid, action="create", target=123)
+gate("a non-string target is refused", res.get("isError"))
+res, _ = m.raw_tool("contacts", session=sid, action="create", items="Silvia")
+gate("a non-list items is refused", res.get("isError"))
+
+# a list is text: an entry that is not a string is rejected, not coerced
+made = m.tool("shopping", session=sid, action="create",
+              items=[None, 1, {}, "milk"])
+gated = m.tool("shopping", session=sid, action="query")
+names = {x.get("item") for x in gated.get("records") or []}
+gate("non-string list entries never become records",
+     names == {"milk"} and made.get("counts", {}).get("rejected") == 3,
+     (names, made.get("counts")))
+row = next((x for x in gated.get("records") or []
+            if x.get("item") == "milk"), {})
+gate("a batch item is written as the item, not as the unit",
+     row and not row.get("unit"), row)
+
 m.close()
 print("\nRECORD-OPS-DONE fails=%d" % FAIL)
 sys.exit(0 if FAIL == 0 else 1)

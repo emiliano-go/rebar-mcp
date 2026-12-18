@@ -43,9 +43,15 @@ def _person_field(spec):
 
 
 def _body_field(spec):
+    """The free-text field an item's words belong in, if the tool has one.
+
+    Only a plain `value` is a body. A qualified value type is a vocabulary
+    slot, not prose: shopping declares `unit` as `value@unit`, and reading
+    that as the body wrote "milk" as the UNIT of a milk item.
+    """
     fields = _fields(spec)
     for f, t in fields.items():
-        if str(t).split("@")[0] == "value":
+        if str(t) == "value":
             return f
     for f in ("body", "content", "detail", "note_text", "description"):
         if f in fields:
@@ -111,7 +117,17 @@ def _from_raw(raw_items, fallback_target):
             checked = bool(entry.get("checked") or entry.get("done"))
         else:
             text = entry
-        text = str(text or "")
+        # A list is text. Coercing an entry to str turned 1 into a record
+        # called "1" and {} into an empty one, so a caller who sent the wrong
+        # shape got records instead of the refusal that would have told them.
+        if not isinstance(text, str):
+            rejected.append({"text": text, "reason": "not_a_string",
+                             "target": target, "source_index": index})
+            continue
+        if target is not None and not isinstance(target, str):
+            rejected.append({"text": text, "reason": "bad_target",
+                             "target": target, "source_index": index})
+            continue
         if item_list.looks_like_list(text):
             sub = item_list.parse(text)
             for one in sub["items"]:
@@ -238,7 +254,15 @@ def maybe_handle(ctrl, spec, args):
         return None
     text = args.get("text") if isinstance(args.get("text"), str) else ""
     raw_items = args.get("items")
-    override = (args.get("target") or "").strip() or None
+    if raw_items is not None and not isinstance(raw_items, list):
+        raise ValueError("items must be a list of strings, got %s"
+                         % type(raw_items).__name__)
+    target_arg = args.get("target")
+    if target_arg is not None and not isinstance(target_arg, str):
+        raise ValueError("target must be a string naming the record the "
+                         "items belong to, got %s"
+                         % type(target_arg).__name__)
+    override = (target_arg or "").strip() or None
     # A structured call that names one person, one free-form body and no list
     # is the same shape with one item: it takes this path too, so the contact
     # relation and the line breaks are handled like every other note instead
@@ -299,7 +323,13 @@ def maybe_handle(ctrl, spec, args):
         reasons.append("target_not_found")
     if spec.get("confirm_create"):
         reasons.append("tool_confirm")
-    confirm = bool(args.get("confirm"))
+    # A boolean, and only a boolean: bool("no") is True, so a caller who
+    # wrote confirm: "no" used to confirm the very batch they declined.
+    confirm_arg = args.get("confirm")
+    if confirm_arg is not None and not isinstance(confirm_arg, bool):
+        raise ValueError("confirm must be true or false, got %s"
+                         % type(confirm_arg).__name__)
+    confirm = confirm_arg is True
     if reasons and (not confirm or "target_ambiguous" in reasons):
         shown = {}
         for name, state in targets.items():
