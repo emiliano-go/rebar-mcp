@@ -21,12 +21,32 @@ def _cell(value):
     return "" if value is None else str(value)
 
 
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?$")
+
+
+def _csv_cell(value):
+    """One CSV cell that a spreadsheet cannot read as a formula.
+
+    Excel (and LibreOffice) evaluate a cell starting with = + - @, tab or CR
+    even in a CSV, so a document value like "=HYPERLINK(...)" becomes code
+    when the export is opened. A leading apostrophe is the spreadsheet's own
+    "this is text" marker. A plain negative number keeps its sign: it is a
+    number, not a formula.
+    """
+    text = _cell(value)
+    if not text:
+        return text
+    if text[0] in "=+@\t\r" or (text[0] == "-" and not _NUMBER.match(text)):
+        return "'" + text
+    return text
+
+
 def write_csv(path, headers, rows):
     with open(path, "w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
-        writer.writerow([_cell(h) for h in headers])
+        writer.writerow([_csv_cell(h) for h in headers])
         for row in rows:
-            writer.writerow([_cell(v) for v in row])
+            writer.writerow([_csv_cell(v) for v in row])
 
 
 def _md_table(headers, rows):

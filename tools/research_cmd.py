@@ -66,6 +66,11 @@ class ResearchMixin:
                 for item in client.memory_search(
                         topic, tags=["rebar", "memory:documentary"],
                         limit=10) or []:
+                    # documentary rows name their owner in metadata, not in
+                    # the tags this search matches on
+                    if ((item.get("metadata") or {}).get("rebar_user")
+                            != self.user):
+                        continue
                     body = item.get("statement") or ""
                     for s in sents(body):
                         hit = len(want & {w.lower() for w in
@@ -266,4 +271,3 @@ class ResearchMixin:
                               "local_words": local_total,
                               "researched_words": web_total,
                               "gaps": gaps}]}
-

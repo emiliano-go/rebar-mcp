@@ -2412,6 +2412,12 @@ class DocsMixin:
         path = os.path.expanduser(path.strip().strip("'\"").rstrip(".,;:!?"))
         if os.path.isdir(path):
             out = []
+            # A person can point this at "/" or a huge tree. Collecting every
+            # name before the archive cap is checked would spend the process's
+            # memory on a request that can only end in a refusal, so the walk
+            # stops a little past the cap and the caller refuses it.
+            hard = max(_docs_cap() * 4, 10000)
+            stopped = False
             for root, dirs, files in os.walk(path):
                 dirs[:] = sorted(d for d in dirs
                                   if not d.startswith(".")
@@ -2423,6 +2429,11 @@ class DocsMixin:
                     if not f.startswith(".") and \
                             not os.path.islink(os.path.join(root, f)):
                         out.append(os.path.join(root, f))
+                        if len(out) >= hard:
+                            stopped = True
+                            break
+                if stopped:
+                    break
             # whole-repo mode: every file in the tree, docs-only heuristic off
             if everything:
                 return path, out, False, ""
@@ -2709,18 +2720,26 @@ class DocsMixin:
         inbox = os.path.join(self._docs_tree(), "inbox")
         os.makedirs(inbox, exist_ok=True)
         kept = []
+        total = 0
         for name, src in files or []:
             try:
                 if not os.path.isfile(src):
+                    continue
+                size = os.path.getsize(src)
+                if size > DOCS_MAX_BYTES or total + size > DOCS_MAX_BYTES:
+                    # the archive is one body: a turn cannot file more than
+                    # it could ever hold, and a huge upload must not fill the
+                    # disk before the ingest refuses it
                     continue
                 leaf = os.path.basename(name or "file")
                 dst = os.path.join(inbox, leaf)
                 stem, ext = os.path.splitext(leaf)
                 i = 2
-                while os.path.exists(dst):
+                while os.path.lexists(dst):
                     dst = os.path.join(inbox, "%s-%d%s" % (stem, i, ext))
                     i += 1
                 shutil.copy2(src, dst)
+                total += size
                 kept.append(leaf)
             except Exception:
                 continue
@@ -2875,7 +2894,7 @@ class DocsMixin:
             dst = os.path.join(dst_dir, n)
             stem, ext = os.path.splitext(n)
             i = 2
-            while os.path.exists(dst):
+            while os.path.lexists(dst):
                 dst = os.path.join(dst_dir, "%s-%d%s" % (stem, i, ext))
                 i += 1
             shutil.move(p, dst)

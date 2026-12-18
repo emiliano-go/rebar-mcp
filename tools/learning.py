@@ -124,7 +124,7 @@ class LearningMixin:
             if not name_f:
                 continue
             try:
-                recs = self._load(name)
+                recs = self._read(name)
             except Exception:
                 continue
             for r in recs:
@@ -767,7 +767,7 @@ class LearningMixin:
         today = time.strftime("%Y-%m-%d")
         for name in self.tools:
             try:
-                recs = self._load(name)
+                recs = self._read(name)
             except Exception:
                 recs = []
             self._count_filings(name, recs, out, today=today)
@@ -815,7 +815,7 @@ class LearningMixin:
         if not words:
             return None
         try:
-            recs = self._load(tool)
+            recs = self._read(tool)
         except Exception:
             return None
         hits = []
@@ -906,7 +906,7 @@ class LearningMixin:
             return set()
         out = set()
         try:
-            recs = self._load(tool)
+            recs = self._read(tool)
         except Exception:
             return out
         for r in recs:

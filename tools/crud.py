@@ -964,6 +964,12 @@ class CrudMixin:
             mid = None
             for it in (c.memory_search(query=lab, tags=["rebar", "procedure"],
                                        limit=8) or []):
+                # the tag search is not owner-scoped (documentary and
+                # procedural rows carry the owner in metadata), so a same
+                # label from another workspace must not be updated here
+                if ((it.get("metadata") or {}).get("rebar_user")
+                        != self.user):
+                    continue
                 if str(it.get("title", "")).startswith(
                         "rebar procedure: %s is " % lab):
                     mid = it.get("id")

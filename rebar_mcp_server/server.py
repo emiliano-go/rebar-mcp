@@ -187,11 +187,17 @@ def _controller(cfg):
         with open(reg_file, encoding="utf-8") as fh:
             cfg = {**cfg, "registry": json.load(fh), "registry_file": None}
     policy = cfg.get("policy")
-    if cfg.get("policy_env"):
+    from core_py import rebar_access
+    if os.environ.get("REBAR_POLICY") or os.environ.get("REBAR_POLICY_FILE"):
+        # The deployment's policy is the floor. A session argument must not be
+        # able to replace it with a looser one, so it is loaded from the
+        # environment whenever that is configured - the caller's spec is only
+        # used when the deployment has no policy of its own.
+        policy = rebar_access.load_policy()
+    elif cfg.get("policy_env"):
         # A policy object cannot cross the MCP wire; the server child inherits
         # the same REBAR_POLICY/REBAR_POLICY_FILE environment, so load it here
         # instead of letting SafePolicy fail closed on a repr string.
-        from core_py import rebar_access
         policy = rebar_access.load_policy()
     elif policy is not None:
         # the client sent the policy's own JSON spec (AccessPolicy.to_spec)
@@ -214,14 +220,27 @@ def _open(cfg):
     if STRICT:
         _check_open(cfg)
     ctl = _controller(cfg or {})
+    victims = []
     with _SESSIONS_LOCK:
         sid = uuid.uuid4().hex
         _SESSIONS[sid] = {"ctl": ctl, "token": secrets.token_urlsafe(32)}
         _ORDER.append(sid)
         while len(_ORDER) > _MAX_SESSIONS:
             old = _ORDER.pop(0)
-            _SESSIONS.pop(old, None)
-        return {"session": sid, "session_token": _SESSIONS[sid]["token"]}
+            record = _SESSIONS.pop(old, None)
+            if record is not None:
+                victims.append(record.get("ctl"))
+        reply = {"session": sid, "session_token": _SESSIONS[sid]["token"]}
+    # A session may hold a loaded document archive and its Rust organ child.
+    # Dropping the dict entry alone leaves that process running; close it
+    # outside the lock so the next session is not made to wait for it.
+    for gone in victims:
+        if gone is not None:
+            try:
+                gone.close()
+            except Exception:
+                pass
+    return reply
 
 
 _DEFAULT = {}
@@ -312,8 +331,15 @@ def tool_handle(args):
           if k not in ("text", "session", "session_token")}
     files = kw.get("files")
     if files is not None:
-        kw["files"] = [(f[0], f[1]) if isinstance(f, (list, tuple)) else f
-                       for f in files]
+        if not isinstance(files, list):
+            raise ValueError("files must be a list of [name, path] pairs")
+        clean = []
+        for f in files:
+            if (not isinstance(f, (list, tuple)) or len(f) != 2
+                    or not all(isinstance(x, str) and x for x in f)):
+                raise ValueError("files entries must be [name, path] strings")
+            clean.append((f[0], f[1]))
+        kw["files"] = clean
     return _result(ctl.handle(args.get("text") or "", **kw))
 
 
@@ -327,9 +353,15 @@ def tool_close(args):
     sid = args.get("session")
     _session(sid, args.get("session_token"))
     with _SESSIONS_LOCK:
-        _SESSIONS.pop(sid, None)
+        record = _SESSIONS.pop(sid, None)
         if sid in _ORDER:
             _ORDER.remove(sid)
+    gone = (record or {}).get("ctl")
+    if gone is not None:
+        try:
+            gone.close()
+        except Exception:
+            pass
     return {"closed": sid}
 
 
@@ -412,11 +444,19 @@ def tool_list_tools(args):
 
 
 def _args(raw):
-    return tuple(raw or [])
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("args must be a list")
+    return tuple(raw)
 
 
 def _kwargs(raw):
-    return dict(raw or {})
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("kwargs must be an object")
+    return dict(raw)
 
 
 _ENGINE_TOOLS = [
@@ -675,8 +715,13 @@ def dispatch(req, default_registry=None):
             # class is all a client has to tell a JSON parse failure in one
             # workspace from any other refusal, and a log that says only
             # "Expecting property name..." hides which.
+            from core_py import rebar_access as _ra
             text = ("%s: %s" % (type(exc).__name__, exc)
                     if str(exc) else type(exc).__name__)
+            # The proxy restores AccessDenied by its marker; the note is the
+            # only part that names the capability, so it travels too.
+            if isinstance(exc, _ra.AccessDenied) and exc.note:
+                text += ": %s" % exc.note
             return ok({"content": [{"type": "text", "text": text}],
                        "isError": True})
     return err(-32601, "unknown method %r" % method)

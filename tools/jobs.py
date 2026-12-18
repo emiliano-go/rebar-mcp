@@ -1,6 +1,7 @@
 """Jobs (ToolCtl mixin)."""
 import json
 import os
+import re
 
 from core_py import jsonl# noqa: F401
 
@@ -86,7 +87,7 @@ class JobsMixin:
             # <tool>.json file: storage is SQLite now, so the file path is
             # empty and the digest silently rendered nothing.
             try:
-                recs = self._load(tool)
+                recs = self._read(tool)
             except ValueError:
                 continue
             if not recs:
@@ -110,7 +111,11 @@ class JobsMixin:
         return "\n".join(lines)
 
     def _job_deliver(self, job, text, now):
-        ddir = os.path.join(self.data, "digests", job["id"])
+        # the id normally comes from _jobs_next_id ("j3"), but the archive is
+        # a file a person can edit or import: a name with a separator in it
+        # must not choose a directory outside this workspace
+        jid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(job.get("id") or ""))[:64]
+        ddir = os.path.join(self.data, "digests", jid or "job")
         os.makedirs(ddir, exist_ok=True)
         fp = os.path.join(ddir, now.strftime("%Y-%m-%d_%H%M") + ".txt")
         with open(fp, "w") as f:
@@ -168,4 +173,3 @@ class JobsMixin:
         self._jobs_save()
         return {"status": "done", "tool": "jobs", "action": "tick",
                 "runs": out}
-

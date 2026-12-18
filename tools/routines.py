@@ -118,6 +118,10 @@ class RoutinesMixin:
         edir = os.path.join(self.data, "exports")
         os.makedirs(edir, exist_ok=True)
         path = os.path.join(edir, "%s.%s" % (slug, fmt))
+        if os.path.islink(path):
+            # a link planted at the export's own name would make the writer
+            # truncate whatever it points at; the export is a fresh file
+            os.unlink(path)
         export_files.write_any(path, fmt, title,
                                exp.get("headers") or [],
                                exp.get("rows") or [])
@@ -925,7 +929,7 @@ class RoutinesMixin:
         records = {}
         for name in sorted(self.tools):
             try:
-                records[name] = len(self._load(name))
+                records[name] = len(self._read(name))
             except Exception:
                 records[name] = 0
         try:
