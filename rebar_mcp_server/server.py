@@ -206,6 +206,11 @@ def _stage_files(files):
                         % (name,))
             else:
                 real = os.path.realpath(path)
+            if not os.path.exists(real):
+                # Keep the missing path for the engine's honest abstain;
+                # there are no bytes to stage or validate.
+                staged.append((name, real))
+                continue
             if not os.path.isfile(real):
                 raise ValueError("file %r is not a regular file" % (name,))
             size = os.path.getsize(real)
