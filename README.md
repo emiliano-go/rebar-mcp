@@ -5,8 +5,8 @@ This repository owns the capability layer of REBAR:
 - `tools/` — the tool implementations the model routes to: records
   (`crud`, `db_tool`, `routines`, `jobs`), documents and exports
   (`docs_layer`, `export_files`), databases and research (`db_cmd`,
-  `research_cmd`, `multisource`), currency, plans, goals, learning and the
-  wordbanks.
+  `research_cmd`, `multisource`), calculator (`calculator_cmd`), notes
+  (`py_notes`), currency, plans, goals, learning and the wordbanks.
 - `tools_registry.json` — the declaration of every tool: name, description,
   routing keywords, actions, typed fields, archive and phrasing. The engine
   validates it at load and refuses a malformed entry rather than failing at
@@ -45,7 +45,13 @@ started by hand for a normal REBAR turn.
 ```bash
 python3 tests/test_tools_only.py       # declaration contract
 python3 tests/test_all_tools.py        # every record tool through the engine
+python3 tests/test_calculator.py       # arithmetic computed, never retrieved
+python3 tests/test_currency.py         # conversion and table ordering
+python3 tests/test_docs_showcase.py    # concept questions over the archive
+python3 tests/test_export.py           # export content, format and source
 python3 tests/test_mcp_roundtrip.py    # client -> MCP -> engine, all capabilities
+python3 tests/test_mcp_security.py     # security regressions for the MCP surface
+python3 tests/test_showcase_fixture.py # the showcase baseline, and safe re-seeding
 ```
 
 ## Showcase fixture
@@ -62,3 +68,6 @@ python3 -m tools.showcase_fixture --data-root /var/tmp/showcase-data --check
 verified tar.gz backup (default `~/.rebar/backups`); nothing is deleted when
 the backup cannot be written. Records live in `rebar.db` (SQLite), so seeding
 writes the store and never the legacy `*.json` mirrors beside it.
+
+`test_docs_showcase.py` needs `pytest` installed; it skips when the showcase
+folder, the rebar checkout or the organ binary is missing.
