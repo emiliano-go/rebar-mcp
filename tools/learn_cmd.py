@@ -9,8 +9,9 @@ from core_py.shared import (CREATE_VERBS, DELETE_VERBS, EDIT_VERBS,
                      pure_confirm, pure_decline)
 from core_py import rebar_access# noqa: F401
 
-from core_py.shared import (HOSTILE_RE, LEARN_DECLINE, NO_STOCK_ADVICE, SECRET_RE, _vocabulary, aggregate_plan, names_the_store, qualifier_word, subject_word)
+from core_py.shared import (HOSTILE_RE, LEARN_DECLINE, NO_STOCK_ADVICE, SECRET_RE, _verb_hit, _vocabulary, aggregate_plan, names_the_store, qualifier_word, subject_word)
 from organ import grounding
+from tools.py_notes import python_concept
 
 
 LEARN_TEACH_QUOTED_RE = re.compile(
@@ -66,16 +67,37 @@ PAST_RE = re.compile(
     r"|\b(?:what|which)\s+(?:was|were)\b.*\bprevious(?:ly)?\b")
 
 
-# "show me code that ..." / "explain this code: ..." - the answer carries a
-# fenced, language-tagged block. No teach/learn grammar matches these
-# phrasings, so they fall through to the end of _learn_command.
+# "show me code that ..." / "show a Python example of ..." / "explain this
+# code: ..." - the answer carries a fenced, language-tagged block. No
+# teach/learn grammar matches these phrasings, so they fall through to the
+# end of _learn_command.
 SHOW_CODE_RE = re.compile(
-    r"^\s*show\s+(?:me\s+)?(?:some\s+)?code\s+(?:that|to|for)\s+(.+?)\s*$",
+    r"^\s*(?:show|give|write|make|create|display|print)\s+(?:me\s+|us\s+)?"
+    r"(?:some\s+|a\s+|an\s+)?(?:(python|bash|sh|shell|javascript|js)\s+)?"
+    r"(?:code|example|sample|snippet)\s+"
+    r"(?:that|to|for|of|showing|reading|using)\s+(.+?)\s*$",
     re.I)
 
+# The language word may sit between "this" and "code": "explain this python
+# code: ..." is the same request as "explain this code: ...".
 EXPLAIN_CODE_RE = re.compile(
-    r"^\s*explain\s+(?:me\s+)?(?:this\s+)?code\b\s*:?\s*(.*)$",
+    r"^\s*explain\s+(?:me\s+)?(?:this\s+|the\s+)?"
+    r"(?:(?:python|bash|shell|sh|javascript|js|ruby|perl|java|rust|go|"
+    r"c|c\+\+)\s+)?"
+    r"(?:code|snippet|script|program|function|loop)\b\s*:?\s*(.*)$",
     re.I | re.S)
+
+# "put the code in a fenced block tagged python" is a formatting instruction
+# about the code already in the conversation, not a request for new code.
+FORMAT_CODE_RE = re.compile(
+    r"^\s*(?:put|wrap|format|render|show)\s+(?:the|that|this|my)?\s*"
+    r"code\b[^.]{0,40}?\b(?:fenced|fence|code\s+block|block)\b"
+    r"(?:[^.]{0,20}?\b(?:tagged|as|in|with)\s+"
+    r"(python|bash|sh|shell|javascript|js|text))?\s*[.!?]*\s*$", re.I)
+
+# A snippet that is already fenced is quoted as it is: wrapping it again
+# produced a block inside a block (```` ```python ```` around ```` ```python ````).
+_FENCE_RE = re.compile(r"^```(\w*)\n(.*?)```\s*$", re.S)
 
 CODE_LANG_RE = re.compile(r"\b(python|bash|sh|shell)\b", re.I)
 
@@ -83,6 +105,14 @@ CODE_LANG_RE = re.compile(r"\b(python|bash|sh|shell)\b", re.I)
 # request. Anything not listed here falls back to the normal abstain - the
 # engine never invents code it cannot stand behind.
 CODE_SNIPPETS = (
+    (re.compile(r"\bcsv\b", re.I), "python",
+     "Here's a Python example that reads a CSV file with the csv module "
+     "(use csv.DictReader when the file has a header row):",
+     "import csv\n"
+     "\n"
+     "with open(\"data.csv\", newline=\"\") as f:\n"
+     "    for row in csv.reader(f):\n"
+     "        print(row)          # each row is a list of strings"),
     (re.compile(r"\bfibonacci\b", re.I), "python",
      "Here's a Python function that computes the n-th Fibonacci number:",
      "def fib(n):\n"
@@ -171,6 +201,15 @@ class LearnCmdMixin:
         spec = self.tools.get(named) or {}
         subject = (qualifier_word(ask)
                    or subject_word(ask, _vocabulary(spec)))
+        if subject and _verb_hit(subject.lower(),
+                                 CREATE_VERBS + EDIT_VERBS + DELETE_VERBS
+                                 + QUERY_VERBS):
+            # A verb is not a subject. "remove eggs" corrected to expenses used
+            # to key the lesson on "remove", so every later sentence holding
+            # that word - "remove butter" - was routed to expenses too. With no
+            # subject the lesson still covers the exact ask, and it stops
+            # there, which is what correcting one question should mean.
+            subject = None
         if subject and names_the_store(subject, named, spec):
             # a correction is keyed on the subject the sentence names, and the
             # store's own name is not a subject: recording "shopping" as one
@@ -525,32 +564,55 @@ class LearnCmdMixin:
         fall through to raw JSON.) Unknown tasks return None and keep the
         honest abstain - no invented code.
         """
+        concept = python_concept(text)
+        if concept is not None:
+            # a known Python concept is answered with its explanation, not
+            # with a file that merely mentions it
+            return {"status": "smalltalk", "reply": concept["reply"]}
         m = EXPLAIN_CODE_RE.match(text)
         if m and m.group(1).strip():
             code = m.group(1).strip("\n")
-            first = code.lstrip().lstrip("$").strip().split(None, 1)
-            lang = ("bash" if first and first[0] in
-                    ("ls", "cat", "grep", "pip", "pytest", "echo", "cd",
-                     "mkdir", "cp", "mv", "rm", "python3") else "python")
-            note = ("It defines `fib(n)`: when `n <= 1` it returns `n`, "
-                    "otherwise it returns the sum of the two preceding "
-                    "values - the classic recursive Fibonacci definition."
-                    if "fib(" in code else
-                    "This is the code you shared, echoed back in a fenced "
-                    "block so it keeps its indentation.")
+            fence = _FENCE_RE.match(code.strip())
+            fence_lang = ""
+            if fence:
+                # already fenced: quote it as it is, never fence the fence
+                fence_lang = fence.group(1) or ""
+                code = fence.group(2).strip("\n")
+            # the shared snippet reader names the language and explains each
+            # line, so the echo is an explanation instead of a restatement
+            from tools.docs_layer import (_docs_explain_lines,
+                                          _docs_snippet_lang)
+            lang = _docs_snippet_lang(code, fence_lang)
+            notes = "\n".join(_docs_explain_lines(code, lang))
+            self._last_code = (lang, code)
             return {"status": "smalltalk",
                     "reply": "Here is the code you shared, fenced as %s:\n\n"
-                              "```%s\n%s\n```\n\n%s" % (lang, lang, code, note)}
+                              "```%s\n%s\n```\n\nWhat it does, line by "
+                              "line:\n%s" % (lang, lang, code, notes)}
+        m = FORMAT_CODE_RE.match(text)
+        if m:
+            last = getattr(self, "_last_code", None)
+            if last is None:
+                return {"status": "smalltalk",
+                        "reply": "I have no code from this conversation to "
+                                  "put in a block yet - share it first (for "
+                                  "example: explain this code: ...)."}
+            lang = (m.group(1) or last[0]).lower()
+            self._last_code = (lang, last[1])
+            return {"status": "smalltalk",
+                    "reply": "```%s\n%s\n```" % (lang, last[1])}
         m = SHOW_CODE_RE.match(low)
         if not m:
             return None
-        task = m.group(1)
+        task = m.group(2)
         lang_match = CODE_LANG_RE.search(task)
-        wanted = lang_match.group(1).lower() if lang_match else None
+        wanted = (m.group(1) or "").lower() or (
+            lang_match.group(1).lower() if lang_match else None)
         if wanted in ("sh", "shell"):
             wanted = "bash"
         for rx, lang, intro, code in CODE_SNIPPETS:
             if rx.search(task) and (wanted is None or wanted == lang):
+                self._last_code = (lang, code)
                 return {"status": "smalltalk",
                         "reply": "%s\n\n```%s\n%s\n```" % (intro, lang, code)}
         return None
@@ -2399,10 +2461,26 @@ class LearnCmdMixin:
             return text
         original = text.strip()
         s = original
+
+        # Punctuation peeling must not eat a sign: "-5 + 3" is a negative
+        # number, while "- add milk" is a bullet. A minus directly before a
+        # digit, a decimal point or a bracket is arithmetic and is kept.
+        def _peel_left(t):
+            t = t.lstrip(" ,;:.")
+            while t.startswith("-") and not re.match(r"-\s*[\d.(]", t):
+                t = t[1:].lstrip(" ,;:.")
+            return t
+
+        def _peel_right(t):
+            t = t.rstrip(" ,;:.")
+            while t.endswith("-") and not re.search(r"\d\s*-$", t):
+                t = t[:-1].rstrip(" ,;:.")
+            return t
+
         changed = True
         while changed:
             changed = False
-            s = s.lstrip(" ,;:.-")
+            s = _peel_left(s)
             for pattern in self._POLITE_PREFIX_PATS:
                 match = re.match(pattern, s, re.I)
                 if match and 0 < match.end() < len(s):
@@ -2412,16 +2490,16 @@ class LearnCmdMixin:
         changed = True
         while changed:
             changed = False
-            trimmed = s.rstrip(" ,;:.-")
+            trimmed = _peel_right(s)
             for pattern in self._POLITE_SUFFIX_PATS:
                 match = re.search(pattern, trimmed, re.I)
                 if match and match.start() > 0:
-                    s = trimmed[:match.start()].rstrip(" ,;:.-")
+                    s = _peel_right(trimmed[:match.start()])
                     changed = True
                     break
             if not changed and trimmed != s:
                 s = trimmed
-        s = s.strip(" ,;:.-")
+        s = _peel_right(_peel_left(s))
         return s if s else original
 
     def _split_commands(self, text):

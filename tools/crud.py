@@ -122,12 +122,45 @@ class CrudMixin:
                             used.append(int(m.group(1)))
         return "%s%d" % (prefix, (max(used) if used else 0) + 1)
 
+    def _content_key(self, rec):
+        """What a record SAYS, without bookkeeping: for exact duplicates.
+
+        Ids, write stamps, history and derived relations differ on every
+        copy of the same record, so they are left out; two records with the
+        same remaining fields and values are the same thing said twice.
+        Numbers compare as numbers, so 25 and 25.0 are one amount.
+        """
+        ignore = {"id", "valid_from", "stated_since", "was", "created",
+                  "uses"}
+        parts = []
+        for k, v in (rec or {}).items():
+            if k in ignore or str(k).startswith("_") or v in (None, "", [], {}):
+                continue
+            if isinstance(v, bool):
+                norm = ("bool", v)
+            elif isinstance(v, (int, float)):
+                norm = ("num", float(v))
+            else:
+                norm = ("str", json.dumps(v, sort_keys=True, default=str))
+            parts.append((k, norm))
+        return tuple(sorted(parts))
+
+    def _exact_duplicate(self, records, rec):
+        key = self._content_key(rec)
+        if not key:
+            return None
+        for old in records or []:
+            if self._content_key(old) == key:
+                return old
+        return None
+
     def do_create(self, tool, fields):
         # THE write choke point: every create - chat dispatch, confirmed
         # pending, intent-decoder replay, plan step - passes this gate
         if getattr(self, "_read_only", False):
             raise ReadOnlyWrite(tool)
         self._authorize(tool, "create")
+        self._last_create_duplicate = None
         records = self._load(tool)
         nouns = fields.pop("_nouns", None)
         fields.pop("_persons", None)
@@ -167,6 +200,22 @@ class CrudMixin:
             folded = self._fold_set(tool, records, rec, name_field)
             if folded is not None:
                 return folded
+        # A create whose fields are exactly a record already there is the
+        # same thing said twice, not a second thing: it is not written
+        # again. A changed field (another city, another time, another last
+        # name) makes the key differ, so a real second record is still made.
+        # A ledger row is an occurrence, not an identity: two identical
+        # purchases are two purchases, and the totals and averages over them
+        # have to count both, so the transaction ledgers are exempt. Every
+        # other record tool treats an identical create as the same thing
+        # said twice.
+        ledger = tool in ("expenses", "payments")
+        if not ledger:
+            duplicate = self._exact_duplicate(records, rec)
+            if duplicate is not None:
+                self._last_create_duplicate = duplicate
+                self._remember(tool, duplicate)
+                return duplicate
         self._derive_relations(tool, rec)
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)

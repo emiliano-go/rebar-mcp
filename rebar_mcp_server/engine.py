@@ -71,6 +71,7 @@ from core_py import rebar_window
 from tools.crud import CrudMixin
 from tools.db_cmd import DbMixin
 from tools.currency_cmd import CurrencyMixin
+from tools.calculator_cmd import CalculatorMixin
 from tools.routines import JOBS_MAX_PER_USER, RoutinesMixin  # noqa: F401
 from tools.docs_layer import DOCS_MAX_FILES  # noqa: F401
 from core_py.handle_core import HandleCoreMixin
@@ -517,7 +518,8 @@ class _PendingDict(dict):
         self._save()
 
 
-class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, ResearchMixin,
+class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
+              ResearchMixin,
               CrudMixin, ExtractionMixin, RoutingMixin, LearningMixin,
               RoutinesMixin, JobsMixin, LearnCmdMixin, HandleCoreMixin,
               RegistryApiMixin, FallbackMixin, HandleGatesMixin,
@@ -526,65 +528,123 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, ResearchMixin,
     # pending confirms survive across fresh ToolCtl instances: the LRU
     # evicts instances between turns, so in-memory-only pending was lost
     # and "click Confirm" typed as a new turn found nothing to confirm.
-    # The file is the source of truth; _pending_cache is its mirror.
+    # They are also per conversation: the file holds one slot per session,
+    # so two sessions interleaved never confirm, decline or overwrite each
+    # other's undecided write. A caller with no session keeps the anonymous
+    # slot, and a file written before sessions existed is read as that slot.
+    # The file is the source of truth; _pending_cache mirrors this session.
+    MAX_PENDING_SESSIONS = 16
+
+    def _pending_sid(self):
+        sid = getattr(self, "session_id", None)
+        return str(sid)[:64] if sid else ""
+
     @property
     def pending(self):
-        if getattr(self, "_pending_cache", None) is None:
-            self._pending_cache = self._pending_load()
-        return self._pending_cache
+        sid = self._pending_sid()
+        key = self._pending_file_key()
+        if key != getattr(self, "_pending_seen", None) \
+                or sid != getattr(self, "_pending_seen_sid", None):
+            # another instance or process wrote (or consumed) the file:
+            # this mirror is stale and the file is the truth. The session is
+            # part of the key because one instance serves many conversations:
+            # the file can be unchanged while the slot to read is another one.
+            slots = self._pending_read_all()
+            value = slots.get(sid)
+            if value is None:
+                value = slots.get("")
+            self._pending_cache = self._pending_dict(value)
+            self._pending_seen = key
+            self._pending_seen_sid = sid
+        return getattr(self, "_pending_cache", None)
 
     @pending.setter
     def pending(self, value):
-        self._pending_cache = None
-        if value is None:
-            self._pending_remove()
-            return
-        pd = _PendingDict(value)
-        object.__setattr__(pd, "_owner", self)
-        self._pending_cache = pd
+        if value is not None:
+            value = dict(value)
+            sid = self._pending_sid()
+            if sid:
+                value.setdefault("session", sid)
+        self._pending_cache = self._pending_dict(value)
         self._pending_save()
 
     def _pending_path(self):
         return os.path.join(self.data, "pending.json")
 
-    def _pending_load(self):
-        try:
-            with open(self._pending_path()) as fh:
-                value = json.load(fh)
-        except (OSError, ValueError):
-            return None
+    def _pending_dict(self, value):
         if not isinstance(value, dict) or not value.get("action"):
             return None
         pd = _PendingDict(value)
         object.__setattr__(pd, "_owner", self)
         return pd
 
-    def _pending_save(self):
-        cache = getattr(self, "_pending_cache", None)
+    def _pending_file_key(self):
+        try:
+            st = os.stat(self._pending_path())
+            return (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _pending_read_all(self):
+        """Every session's pending, keyed by session ('' = anonymous).
+
+        A pre-session file is a single pending dict; it is read as the
+        anonymous slot so an upgrade never drops a write the owner had
+        already been asked to confirm.
+        """
+        try:
+            with open(self._pending_path()) as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        if isinstance(raw.get("sessions"), dict):
+            return {str(k): v for k, v in raw["sessions"].items()
+                    if isinstance(v, dict) and v.get("action")}
+        if raw.get("action"):
+            return {"": raw}
+        return {}
+
+    def _pending_write_all(self, slots):
+        slots = {k: v for k, v in (slots or {}).items()
+                 if isinstance(v, dict) and v.get("action")}
+        if len(slots) > self.MAX_PENDING_SESSIONS:
+            sid = self._pending_sid()
+            others = [k for k in slots if k != sid]
+            keep = ([sid] if sid in slots else []) + \
+                others[-(self.MAX_PENDING_SESSIONS - (1 if sid in slots else 0)):]
+            slots = {k: slots[k] for k in keep}
         try:
             self._mark_write()
             with self._write_guard():
                 p = self._pending_path()
-                if cache is None:
+                if not slots:
                     if os.path.exists(p):
                         os.remove(p)
-                else:
-                    tmp = p + ".tmp"
-                    with open(tmp, "w") as fh:
-                        json.dump(dict(cache), fh)
-                    os.replace(tmp, p)
+                    return
+                tmp = p + ".tmp"
+                with open(tmp, "w") as fh:
+                    json.dump({"version": 2, "sessions": slots}, fh)
+                os.replace(tmp, p)
         except Exception as e:
             sys.stderr.write("rebar pending save failed: %s\n" % e)
 
-    def _pending_remove(self):
-        try:
-            self._mark_write()
-            with self._write_guard():
-                p = self._pending_path()
-                if os.path.exists(p):
-                    os.remove(p)
-        except Exception as e:
-            sys.stderr.write("rebar pending save failed: %s\n" % e)
+    def _pending_save(self):
+        slots = self._pending_read_all()
+        sid = self._pending_sid()
+        cache = getattr(self, "_pending_cache", None)
+        if cache is None:
+            slots.pop(sid, None)
+        else:
+            slots[sid] = dict(cache)
+        if sid:
+            # an anonymous pending is single-user; the first session to act
+            # on it owns it, and the legacy slot never lingers beside it
+            slots.pop("", None)
+        self._pending_write_all(slots)
+        self._pending_seen = self._pending_file_key()
+        self._pending_seen_sid = sid
     def __init__(self, user="default", data=None, registry=None,
                  policy=None, hooks=(), on_turn_start=None,
                  on_turn_end=None, hooks_raise=True):
@@ -675,6 +735,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, ResearchMixin,
         # the thing a correction is about, and a correction that attaches to
         # an older ask teaches the wrong question
         self._last_ask = None
+        # the question a web offer is waiting on (see _web_offer_gate)
+        self._web_offer = None
         self._route_correction = None  # correction applied to the current turn
         # last-resort web search: when routing and the decoder both find
         # nothing, the question may leave for the web instead of a

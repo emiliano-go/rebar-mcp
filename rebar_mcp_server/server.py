@@ -103,15 +103,17 @@ def _jsonable(value):
 
 
 def _result(value):
-    return json.loads(json.dumps(value, default=str))
+    # the wire's own json.dumps(default=str) normalises on the way out; doing
+    # it here too was a second encode+decode of every answer
+    return value
 
 
 # --- the engine surface -----------------------------------------------------
 
 def tool_handle(args):
     ctl = _session(args.get("session"))
-    files = args.get("files")
-    kw = {}
+    kw = {k: v for k, v in args.items() if k not in ("text", "session")}
+    files = kw.get("files")
     if files is not None:
         kw["files"] = [(f[0], f[1]) if isinstance(f, (list, tuple)) else f
                        for f in files]
@@ -320,10 +322,12 @@ def dispatch(req, default_registry=None):
             return err(-32602, "arguments must be an object")
         try:
             if name in _ENGINE_DISPATCH:
+                result = _ENGINE_DISPATCH[name](args)
                 return ok({"content": [{"type": "text",
                                         "text": json.dumps(
-                                            _ENGINE_DISPATCH[name](args),
-                                            ensure_ascii=False)}],
+                                            result, ensure_ascii=False,
+                                            default=str)}],
+                           "structuredContent": result,
                            "isError": False})
             ctl = _session(args.get("session"))
             return ok(_records().call(ctl, name, args))
@@ -350,7 +354,7 @@ def serve(stdin=None, stdout=None):
             continue
         res = dispatch(req)
         if res is not None:
-            dst.write(json.dumps(res, ensure_ascii=False) + "\n")
+            dst.write(json.dumps(res, ensure_ascii=False, default=str) + "\n")
             dst.flush()
 
 

@@ -113,6 +113,24 @@ _BUSINESS_INTENT_RE = re.compile(
     r"maximum|cheapest|most expensive|highest|lowest|top|best|"
     r"group(?:ed)? by|per|profit|margin|cost|tax|discount|markup)\b"
     r"|\.(?:xml|csv)\b", re.I)
+# A spending question about the owner's own ledger is the expenses tool's,
+# even while a received data file is loaded: "how much did i spend in total"
+# asks about the ledger, not about the orders file. A question that names the
+# file or one of its business dimensions (sales, orders, revenue, quantity)
+# still belongs to the file, which is what keeps "Average sales?" there.
+_LEDGER_SPEND_RE = re.compile(
+    r"\b(?:spen[dt]|spending|expenses?|paid)\b", re.I)
+_FILE_DIMENSION_RE = re.compile(
+    r"\b(?:file|xml|csv|uploaded|received|orders?|sales?|revenue|"
+    r"customers?|products?|quantity|units?|invoices?|per currency|"
+    r"by currency|order value)\b", re.I)
+
+
+def _ledger_spend_owns(text):
+    """True when the sentence asks about the owner's spending records."""
+    return bool(_LEDGER_SPEND_RE.search(text or "")) \
+        and not _FILE_DIMENSION_RE.search(text or "")
+
 _MONEY = r"[$€£¥₹₽₩₪₺₴]"
 _NUM_VALUE_RE = re.compile(
     r"^\s*(?:[A-Z]{3}\s*)?(?P<s1>[-+])?\s*" + _MONEY + r"?\s*"
@@ -240,9 +258,13 @@ DIAGRAM_ANAPHORA = {"", "it", "that", "this", "them", "those", "these",
                     "explaining it", "of it", "about it", "that one",
                     "the same thing", "it please", "please"}
 
+# the language word may sit between "this" and "code" ("explain this python
+# code: ..."), and the snippet is what follows the colon
 _DOC_OWN_EXPLAIN_RE = re.compile(
-    r"^\s*explain\s+(?:me\s+)?(?:this\s+)?(?:code|snippet|script|program|"
-    r"function|loop|command|bash|python|javascript|js|shell)"
+    r"^\s*explain\s+(?:me\s+)?(?:this\s+|the\s+)?"
+    r"(?:(?:python|bash|shell|sh|javascript|js|ruby|perl|java|rust|go|"
+    r"c|c\+\+)\s+)?"
+    r"(?:code|snippet|script|program|function|loop|command)"
     r"\b\s*:?\s*(.*)$", re.I | re.S)
 _DOC_OWN_FENCE_RE = re.compile(r"```(\w*)\n(.*?)```", re.S)
 _DOC_WANTED_LANG_RE = re.compile(
@@ -1939,7 +1961,8 @@ class DocsMixin:
                 value = _data_summary(name, record_tag, rows, fields)
             self._docs_last_data = {"name": name, "records": len(rows),
                                     "fields": fields,
-                                    "record_tag": record_tag}
+                                    "record_tag": record_tag,
+                                    "value": value}
         else:
             text = raw.decode("utf-8", "replace")
             lines = text.splitlines()
@@ -2308,6 +2331,12 @@ class DocsMixin:
         had ingested the Bash manual got silence from it.
         """
         import html as _html
+        from tools.py_notes import python_concept
+        concept = python_concept(text)
+        if concept is not None:
+            # a known Python concept is explained, never answered with the
+            # bare file name of a document that merely mentions it
+            return ("answer", concept["reply"], [("", "")])
         own = _docs_own_snippet_explanation(text)
         if own is not None:
             return own
@@ -2640,7 +2669,8 @@ class DocsMixin:
                 self._docs_last_data = {"name": os.path.basename(f),
                                         "records": len(rows),
                                         "fields": fields,
-                                        "record_tag": record_tag}
+                                        "record_tag": record_tag,
+                                        "value": block}
                 out = {"status": "done", "tool": "docs", "action": "query",
                        "value": block}
                 if _CITE_ASK_RE.search(text or ""):
@@ -2660,12 +2690,23 @@ class DocsMixin:
         """
         if not _CITE_ASK_RE.search(text or ""):
             return None
+        line = self._last_data_citation()
+        if not line:
+            return None
+        return {"status": "done", "tool": "docs", "action": "query",
+                "value": line}
+
+    def _last_data_citation(self):
+        """The source line for the last data answer, or None.
+
+        Shared by the citation request and the follow-up provenance intent
+        ("source?" after a table), so both name the same file and count.
+        """
         last = getattr(self, "_docs_last_data", None)
         if not last:
             return None
         noun = _record_noun(last.get("record_tag"), last["records"])
-        return {"status": "done", "tool": "docs", "action": "query",
-                "value": _cite_line(last["name"], last["records"], noun)}
+        return _cite_line(last["name"], last["records"], noun)
 
     def _docs_file_business(self, text):
         """Early route: a business question the received file can answer.
@@ -2679,6 +2720,11 @@ class DocsMixin:
             # a question that also asks for figures goes through the
             # business block below, which appends the source when asked
             return self._docs_citation_answer(text)
+        if _ledger_spend_owns(text):
+            # the record layer owns the owner's own spending, even when a
+            # data file is loaded; the file still answers questions about
+            # itself (sales, orders, averages)
+            return None
         if (_docs_non_doc_intent(text)
                 and not re.search(r"\.(?:xml|csv)\b", text or "", re.I)):
             return None   # code/research lane owns the turn

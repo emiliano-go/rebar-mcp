@@ -202,6 +202,22 @@ def conversion(text):
 
 
 class CurrencyMixin:
+    _EXPLICIT_CUR_RE = re.compile(
+        r"\b(?:" + "|".join(sorted(USD_VALUE, key=len, reverse=True))
+        + r")\b|[" + _SYM + r"]", re.I)
+
+    def _explicit_currency(self, text):
+        """The currency code a sentence spells out (15 USD, 10 EUR, $15).
+
+        Spoken "dollars" is deliberately not read here: the money extractor
+        treats it as the amount's grammar, and turning it into a stored code
+        would relabel every legacy dollar record. An explicit code or symbol
+        is unambiguous, and it is what lets a mixed ledger keep USD and EUR
+        apart instead of adding them together.
+        """
+        m = self._EXPLICIT_CUR_RE.search(text or "")
+        return currency_code(m.group(0)) if m else None
+
     def _currency_command(self, text, low):
         """Convert an amount between currencies, before docs/record routing.
 
