@@ -1,4 +1,5 @@
 """The docs layer: folder -> archive -> consumer QA (ToolCtl mixin)."""
+import datetime
 import json
 import os
 import re
@@ -465,16 +466,89 @@ def _month_label(value):
 
 
 def _year_month(value):
-    """(year, month) from an ISO-ish date cell, or None.
+    """(year, month) from a date cell, or None.
 
-    Only a leading YYYY-MM is trusted: "01/11/2026" is day-first in one
-    country and month-first in another, so placing it in a quarter would be
-    a guess. Unplaced rows are counted and said, not silently dropped.
+    ISO dates are trusted first, then the unambiguous written forms
+    (2026/11/01, 12 Nov 2026, Nov 12, 2026, 20261101). "01/11/2026" stays
+    unplaced: it is day-first in one country and month-first in another, so
+    a slash date is only read when one number is above 12 and settles it.
+    Unplaced rows are counted and said, not silently dropped.
     """
-    m = re.match(r"\s*(\d{4})-(\d{1,2})", str(value or ""))
-    if not m or not 1 <= int(m.group(2)) <= 12:
+    day = _day_date(value)
+    return (day.year, day.month) if day else None
+
+
+_MONTH_NAMES = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+                "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11,
+                "dec": 12}
+
+
+def _month_number(word):
+    """1-12 for a month name or abbreviation, else None."""
+    return _MONTH_NAMES.get(str(word or "").strip().lower()[:3])
+
+
+def _day_date(value):
+    """A calendar date from a cell, or None when it is absent or ambiguous.
+
+    One reader for every date the tools see (periods, due dates, "as of"),
+    so a date is never placed by one rule in a quarter and another rule in
+    an overdue count.
+    """
+    text = str(value or "").strip()
+    if not text:
         return None
-    return int(m.group(1)), int(m.group(2))
+    year = month = day = None
+    m = re.match(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", text)
+    if m:
+        year, month, day = (int(x) for x in m.groups())
+    if year is None:
+        m = re.match(r"(\d{4})(\d{2})(\d{2})(?!\d)", text)
+        if m:
+            year, month, day = (int(x) for x in m.groups())
+    if year is None:
+        m = re.match(r"(\d{1,2})[\s-]+([A-Za-z]{3,9})\.?[\s,-]+(\d{4})",
+                     text)
+        if m:
+            day, month, year = (int(m.group(1)),
+                                _month_number(m.group(2)),
+                                int(m.group(3)))
+    if year is None:
+        m = re.match(r"([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})", text)
+        if m:
+            month, day, year = (_month_number(m.group(1)),
+                                int(m.group(2)), int(m.group(3)))
+    if year is None:
+        m = re.match(r"(\d{1,2})/(\d{1,2})/(\d{4})(?!\d)", text)
+        if m:
+            a, b, y = (int(x) for x in m.groups())
+            # day-first or month-first? only a number above 12 decides it;
+            # with both at most 12 the reading would be a guess.
+            if a > 12 and b <= 12:
+                day, month, year = a, b, y
+            elif b > 12 and a <= 12:
+                day, month, year = b, a, y
+    if month is None or year is None or day is None:
+        return None
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
+_DATE_IN_TEXT = (r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
+                 r"|\d{1,2}[\s-]+[A-Za-z]{3,9}\.?[\s,-]+\d{4}"
+                 r"|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})")
+
+
+def _as_of_date(question):
+    """The reference day for an overdue count: "as of <date>", else today."""
+    m = re.search(r"\bas\s+of\s+" + _DATE_IN_TEXT, question or "", re.I)
+    if m:
+        day = _day_date(m.group(1))
+        if day:
+            return day
+    return datetime.date.today()
 
 
 def _period_label(value, word):
@@ -731,13 +805,21 @@ def _avg_target(question, rows, fields):
     return None
 
 
-def _average_table(rows, fields, question):
-    """The per-currency average as a table, or None when the question names
-    no field this file can average."""
+def _average_table(rows, fields, question, dims=None):
+    """The average as a table, or None when the question names no field this
+    file can average.
+
+    Currencies stay apart. A named dimension the file holds ("average sales
+    by region") splits each currency's average by that dimension instead of
+    answering a per-currency average the question did not ask for.
+    """
     target = _avg_target(question, rows, fields)
     if target is None:
         return None
     label, value_of = target
+    extra = [(w, f) for w, f in (dims or [])
+             if f and w not in ("currency", "curr")]
+    label_of = [_dim_label_of(w, f) for w, f in extra]
     currency_field = next((f for f in fields
                            if f.lower() in ("currency", "curr")), None)
     groups = {}
@@ -747,20 +829,28 @@ def _average_table(rows, fields, question):
             continue
         cur = ((row.get(currency_field) or "").strip().upper()
                if currency_field else "")
-        groups.setdefault(cur, []).append(value)
+        key = (cur,) + tuple(fn(row) for fn in label_of)
+        groups.setdefault(key, []).append(value)
     if not groups:
         return None
     note = "Averaged: %s, the mean of the per-record values." % label
-    if len(groups) > 1:
+    currencies = {key[0] for key in groups}
+    if len(currencies) > 1:
         note += (" Currencies are reported separately and never added "
                  "together, so there is no single combined average.")
-    elif next(iter(groups)):
-        note += " All records are in %s." % next(iter(groups))
+    elif next(iter(currencies)):
+        note += " All records are in %s." % next(iter(currencies))
+    if extra:
+        note += (" Grouped by %s; the average is per group."
+                 % " and ".join(w for w, _f in extra))
+    avg_col = 1 + len(extra)
     return {"title": "Average %s" % label,
-            "headers": ["Currency", "Average %s" % label, "Orders"],
-            "rows": [[cur or "(none)", _num(sum(vals) / len(vals)),
-                      len(vals)] for cur, vals in sorted(groups.items())],
-            "numeric": (1, 2), "note": note}
+            "headers": (["Currency"] + [w.title() for w, _f in extra]
+                        + ["Average %s" % label, "Orders"]),
+            "rows": [[key[0] or "(none)"] + list(key[1:])
+                     + [_num(sum(vals) / len(vals)), len(vals)]
+                     for key, vals in sorted(groups.items())],
+            "numeric": (avg_col, avg_col + 1), "note": note}
 
 
 def _csv_records(path):
@@ -831,7 +921,7 @@ def _csv_records(path):
 
 
 def _data_records(path):
-    """Records from an uploaded data file: XML, CSV or JSON.
+    """Records from an uploaded data file: XML, CSV, JSON or a text table.
 
     -> (stem, record_tag, rows, fields, issues); issues are the parse
     problems worth saying out loud (ragged CSV rows), never silently lost.
@@ -841,8 +931,138 @@ def _data_records(path):
         return _csv_records(path)
     if ext == ".json":
         return _json_records(path)
+    if ext in _TEXT_DATA_EXT:
+        return _text_records(path)
     root, record_tag, rows, fields = _xml_records(path)
     return root, record_tag, rows, fields, []
+
+
+_TEXT_DATA_EXT = (".txt", ".md", ".markdown")
+
+
+def _md_row(line):
+    """The cells of one Markdown table line, unescaping \\| inside a cell."""
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|"):
+        line = line[:-1]
+    return [c.replace("\\|", "|").strip()
+            for c in re.split(r"(?<!\\)\|", line)]
+
+
+def _md_table_records(text):
+    """(header, rows) of the largest Markdown pipe table, or None."""
+    lines = text.splitlines()
+    best = None
+    i = 0
+    while i + 1 < len(lines):
+        head, rule = lines[i].strip(), lines[i + 1].strip()
+        if "|" in head and re.match(r"^\|?\s*:?-{2,}", rule):
+            header = _md_row(head)
+            body, j = [], i + 2
+            while j < len(lines):
+                line = lines[j].strip()
+                if not line or "|" not in line:
+                    break
+                cells = _md_row(line)
+                cells += [""] * (len(header) - len(cells))
+                body.append(dict(zip(header, cells[:len(header)])))
+                j += 1
+            if body and (best is None or len(body) > len(best[1])):
+                best = (header, body)
+            i = j
+        else:
+            i += 1
+    return best
+
+
+_KV_LINE_RE = re.compile(
+    r"^\s*([A-Za-z][A-Za-z0-9 _/.-]{0,40}?)\s*:\s*(.+?)\s*$")
+
+
+def _kv_records(text, stem):
+    """Records from "Label: value" blocks (a plain-text invoice), or None.
+
+    A block separated by blank lines is one record: a single invoice is one
+    record, and a file of invoices separated by blank lines is many. Two
+    labelled lines are the floor for a record, so ordinary prose with one
+    colon is not read as data.
+    """
+    rows = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        row = {}
+        for line in block.splitlines():
+            m = _KV_LINE_RE.match(line)
+            if not m:
+                continue
+            key = m.group(1).strip().lower().replace(" ", "_")
+            row.setdefault(key, m.group(2))
+        # a figure somewhere is what makes labelled lines data rather than
+        # prose that happens to use a colon
+        if len(row) >= 2 and any(re.search(r"\d", v) for v in row.values()):
+            rows.append(row)
+    if not rows:
+        return None
+    fields = []
+    for row in rows:
+        for key in row:
+            if key not in fields:
+                fields.append(key)
+    return stem, "record", rows, fields, []
+
+
+def _text_records(path):
+    """Records from a .txt/.md file that holds a table or labelled figures.
+
+    Markdown is tried as a pipe table first, then as labelled figures. A
+    .txt file is a delimited table when its first line looks like a header,
+    else labelled figures. Raises ValueError when the text is prose, so the
+    caller can fall back to reading it as a document instead of pretending
+    it is data.
+    """
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        text = fh.read()
+    stem = os.path.splitext(os.path.basename(path))[0]
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".md", ".markdown"):
+        table = _md_table_records(text)
+        if table:
+            header, rows = table
+            return stem, "row", rows, header, []
+        got = _kv_records(text, stem)
+        if got:
+            return got
+        raise ValueError("holds no Markdown table or labelled figures")
+    lines = [line for line in text.splitlines() if line.strip()]
+    first = lines[0] if lines else ""
+    delim = next((d for d in ",;\t|" if first.count(d)), "")
+    if delim:
+        # a header and its rows must agree on the column count: prose with
+        # one comma in its first line is not a table
+        import csv
+        probe = list(csv.reader(lines[:5], delimiter=delim))
+        widths = {len(row) for row in probe if row}
+        if len(probe) >= 2 and len(widths) == 1 and next(iter(widths)) >= 2:
+            return _csv_records(path)
+    got = _kv_records(text, stem)
+    if got:
+        return got
+    raise ValueError("holds no delimited table or labelled figures")
+
+
+def _is_data_file(path):
+    """Whether a file can be read as records (text only when it holds data)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in DOCS_DATA_EXT:
+        return True
+    if ext not in _TEXT_DATA_EXT or not os.path.isfile(path):
+        return False
+    try:
+        _text_records(path)
+        return True
+    except Exception:
+        return False
 
 
 def _json_records(path):
@@ -934,6 +1154,14 @@ _GROUP_DIM_WORDS = {"customer", "client", "product", "item", "month",
                     "segment", "status", "city", "state", "department",
                     "employee", "supplier", "vendor", "source"}
 
+# "average price per item" names the unit one average is measured over;
+# "average sales by item" (or "per region") asks for a breakdown. These
+# words after "per" are read the first way unless a "by" says otherwise.
+_AVERAGE_UNIT_WORDS = {"item", "items", "unit", "units", "order", "orders",
+                       "record", "records", "row", "rows", "line", "lines",
+                       "transaction", "transactions", "invoice", "invoices",
+                       "entry", "entries"}
+
 
 def _dim_field(fields, word):
     """The column a group-by word names, or None.
@@ -957,16 +1185,51 @@ def _dim_field(fields, word):
     return _field_name(fields, word)
 
 
+_GROUP_WORD_RE = (
+    r"\b(?:by|per|for\s+each|group(?:ed)?\s+by)\s+"
+    r"([a-z][a-z_ ]{0,24}?)"
+    r"(?=\?|$|[,;]|\s+and\s+|\s+in\s+|\s+for\s+|\s+as\s+|\s+with\s+)")
+
+
+def _group_words(question):
+    """Every dimension word in "by X and Y" / "per X", in the order asked.
+
+    One "by" used to be all a question could name, so "revenue by region and
+    product" quietly answered only the first half. Each word is kept once.
+    """
+    q = question or ""
+    words = []
+    for m in re.finditer(_GROUP_WORD_RE, q):
+        word = re.split(r"\s+", m.group(1).strip())[0]
+        if word and word not in words:
+            words.append(word)
+        # one "by" can govern a list: "by region and product", "by region,
+        # product". The extra words are only used when the data has them.
+        rest = q[m.end():]
+        while True:
+            more = re.match(r"^\s*(?:,\s*|\s+and\s+)"
+                            r"([a-z][a-z_]{1,20})\b", rest)
+            if not more:
+                break
+            word = more.group(1)
+            if word not in words:
+                words.append(word)
+            rest = rest[more.end():]
+    return words
+
+
 def _group_word(question):
-    """The dimension word in "by X" / "per X" / "for each X", or None."""
-    m = re.search(r"\b(?:by|per|for\s+each|group(?:ed)?\s+by)\s+"
-                  r"([a-z][a-z_ ]{0,24}?)"
-                  r"(?=\?|$|[,;]|\s+and\s+|\s+in\s+|\s+for\s+|\s+as\s+|\s+with\s+)",
-                  question or "")
-    if not m:
-        return None
-    word = re.split(r"\s+", m.group(1).strip())[0]
-    return word or None
+    """The first dimension word in "by X" / "per X" / "for each X", or None."""
+    words = _group_words(question)
+    return words[0] if words else None
+
+
+def _dim_label_of(word, field):
+    """row -> the cell for one grouping dimension (periods read as periods)."""
+    if word in ("month", "quarter", "year", "period", "date", "day"):
+        return lambda row, d=field, w=word: (
+            _period_label(row.get(d), w) or _month_label(row.get(d)))
+    return lambda row, d=field: (row.get(d) or "(none)").strip()
 
 
 def _record_noun(record_tag, n):
@@ -1089,6 +1352,34 @@ def _grouped_table(rows, dim_label, label_of, currency, amount):
             "headers": ["Currency", dim_label.title(),
                         "Total order value", "Orders"],
             "rows": body, "numeric": (2, 3)}
+
+
+def _grouped_table_multi(rows, dims, currency, amount):
+    """Totals per combination of dimensions, kept inside each currency.
+
+    `dims` is [(word, row -> label)] so "revenue by region and product" is one
+    table with both columns: a two-key group, not two answers where only the
+    first key was honoured.
+    """
+    groups = {}
+    for row in rows:
+        value = amount(row)
+        if value is None:
+            continue
+        key = tuple(label_of(row) for _word, label_of in dims)
+        groups.setdefault(key, {}).setdefault(currency(row), []).append(value)
+    body = []
+    for key in sorted(groups):
+        for cur in sorted(groups[key]):
+            vals = groups[key][cur]
+            body.append([cur or "(none)"] + list(key)
+                        + [_num(sum(vals)), len(vals)])
+    if not body:
+        return None
+    return {"title": "Totals by %s" % " and ".join(w for w, _f in dims),
+            "headers": (["Currency"] + [w.title() for w, _f in dims]
+                        + ["Total order value", "Orders"]),
+            "rows": body, "numeric": (len(dims) + 1, len(dims) + 2)}
 
 
 _METRIC_WORDS = ("profit", "margin", "cost", "tax", "discount", "markup")
@@ -1370,26 +1661,39 @@ def _business_block(name, record_tag, rows, fields, question):
     # 1.5 a dimension the question splits by: refuse by name when the data
     #     has no such column, instead of silently answering a different
     #     question (a "by month" total without dates is not a monthly total)
-    dim_word = _group_word(qn)
-    dim_field = _dim_field(fields, dim_word) if dim_word else None
+    dim_words = _group_words(qn)
+    dim_pairs = [(w, _dim_field(fields, w)) for w in dim_words]
+    dims = [(w, f) for w, f in dim_pairs if f]
+    missing_dims = [w for w, f in dim_pairs
+                    if w in _GROUP_DIM_WORDS and f is None]
     # an average that the file can actually compute still answers: the
     # average table is per currency, so "average sales per country" over a
     # file without countries is the currency average, not a dead end
-    if (dim_word in _GROUP_DIM_WORDS and dim_field is None
+    if (missing_dims
             and not (DOCS_AVERAGE_RE.search(q)
                      and _avg_target(q, rows, fields) is not None)):
         text = ("This data has no %s column to group by, so I can't "
                 "answer that as asked. It holds: %s."
-                % (dim_word, ", ".join(fields)))
+                % (missing_dims[0], ", ".join(fields)))
         if cite:
             text += "\n\n" + _cite_line(name, total, noun)
         return refuse(text)
 
     # 2. average: the per-currency paragraph, with its count and definition
     if DOCS_AVERAGE_RE.search(q):
-        block = _average_table(rows, fields, q)
+        avg_dims = []
+        for word, field in dims:
+            if (word in _AVERAGE_UNIT_WORDS
+                    and re.search(r"\bper\s+%s\b" % re.escape(word), qn)
+                    and not re.search(r"\bby\s+%s\b" % re.escape(word), qn)):
+                continue
+            avg_dims.append((word, field))
+        block = _average_table(rows, fields, q, avg_dims)
         if block is not None:
-            return show(_converted_block(block, target))
+            extra = [d for d in avg_dims
+                     if d[0] not in ("currency", "curr")]
+            return show(_converted_block(block, target,
+                                         col=1 + len(extra)))
         # the subject was named but the file has no number for it: say which
         # column is missing instead of averaging an unrelated one
         absent = _missing_amount(qn, qty, price)
@@ -1458,11 +1762,16 @@ def _business_block(name, record_tag, rows, fields, question):
     if when and price and (m_periods or wants_yoy):
         wanted = sorted({int(n) for n in m_periods})
         per, years = {}, set()
-        skipped = 0
+        skipped_no_date = 0
+        skipped_unreadable = 0
         for row in rows:
-            ym = _year_month(row.get(when))
+            raw = str(row.get(when) or "").strip()
+            if not raw:
+                skipped_no_date += 1
+                continue
+            ym = _year_month(raw)
             if ym is None:
-                skipped += 1
+                skipped_unreadable += 1
                 continue
             year, month = ym
             years.add(year)
@@ -1498,11 +1807,18 @@ def _business_block(name, record_tag, rows, fields, question):
                 note += (" Each year is its own row for the year comparison;"
                          " the data covers %s."
                          % ", ".join(str(y) for y in sorted(years)))
-            if skipped:
-                note += (" %d record%s had no ISO date I could place in a "
-                         "period and %s not counted."
-                         % (skipped, "" if skipped == 1 else "s",
-                            "is" if skipped == 1 else "are"))
+            if skipped_no_date:
+                note += (" %d record%s had no date and %s not counted."
+                         % (skipped_no_date,
+                            "" if skipped_no_date == 1 else "s",
+                            "is" if skipped_no_date == 1 else "are"))
+            if skipped_unreadable:
+                note += (" %d record%s had a date I could not place (write "
+                         "it as YYYY-MM-DD, 12 Nov 2026 or Nov 12, 2026) "
+                         "and %s not counted."
+                         % (skipped_unreadable,
+                            "" if skipped_unreadable == 1 else "s",
+                            "is" if skipped_unreadable == 1 else "are"))
             block = {"title": ("Revenue by period"
                                if not wanted else "Revenue by quarter"),
                      "headers": ["Currency", "Period",
@@ -1510,10 +1826,9 @@ def _business_block(name, record_tag, rows, fields, question):
                      "rows": body, "numeric": (2, 3), "note": note}
             return show(_converted_block(block, target, col=2))
 
-    # 6. grouped totals by a named dimension (any column, not a fixed list)
-    if dim_word and dim_field:
-        dimword = dim_word
-        if dimword == "currency" and cur:
+    # 6. grouped totals by the named dimension(s) (any column, not a list)
+    if dims:
+        if len(dims) == 1 and dims[0][0] == "currency" and cur:
             per = _per_currency(rows, currency, amount)
             if per:
                 block = {"title": "Totals by currency",
@@ -1523,30 +1838,25 @@ def _business_block(name, record_tag, rows, fields, question):
                                   for c, v in per.items()],
                          "numeric": (1, 2)}
                 return show(_converted_block(block, target))
-        dim = dim_field
-        if dim:
-            if dimword in ("month", "quarter", "year", "period", "date",
-                           "day"):
-                label_of = lambda row, d=dim, w=dimword: (
-                    _period_label(row.get(d), w) or _month_label(row.get(d)))
-            else:
-                label_of = lambda row, d=dim: (row.get(d) or "(none)").strip()
-            block = _grouped_table(rows, dimword, label_of, currency, amount)
-            if block is not None:
-                return show(_converted_block(block, target, col=2))
+        labelled = [(w, _dim_label_of(w, f)) for w, f in dims]
+        if len(labelled) == 1:
+            word, label_of = labelled[0]
+            block = _grouped_table(rows, word, label_of, currency, amount)
+        else:
+            block = _grouped_table_multi(rows, labelled, currency, amount)
+        if block is not None:
+            return show(_converted_block(block, target,
+                                         col=len(labelled) + 1))
 
-    # 6.5 due dates: how overdue a record is, counted from today
+    # 6.5 due dates: how overdue a record is, counted from a stated day
     if due and re.search(r"\b(?:overdue|due|late)\b", qn):
-        import datetime
-        today = datetime.date.today()
+        today = _as_of_date(q)
         body, unread = [], 0
         for row in rows:
-            m = re.match(r"\s*(\d{4})-(\d{1,2})-(\d{1,2})",
-                         str(row.get(due) or ""))
-            if not m:
+            day = _day_date(row.get(due))
+            if day is None:
                 unread += 1
                 continue
-            day = datetime.date(*(int(x) for x in m.groups()))
             days = (today - day).days
             if days <= 0 and re.search(r"\boverdue\b", qn):
                 continue
@@ -1556,11 +1866,13 @@ def _business_block(name, record_tag, rows, fields, question):
                          ("%d" % days) if days > 0 else "not yet due",
                          _num(value) if value is not None else "-"])
         if body:
-            note = ("Days overdue counts from today (%s) past the due "
-                    "date; 'not yet due' means the date is still ahead."
-                    % today.isoformat())
+            note = ("Days overdue counts from %s (%s) past the due date; "
+                    "'not yet due' means the date is still ahead."
+                    % ("the day you asked about"
+                       if re.search(r"\bas\s+of\b", qn) else "today",
+                       today.isoformat()))
             if unread:
-                note += (" %d record%s had no ISO due date and %s not "
+                note += (" %d record%s had no readable due date and %s not "
                          "shown." % (unread, "" if unread == 1 else "s",
                                      "is" if unread == 1 else "are"))
             block = {"title": "Records by due date",
@@ -1652,9 +1964,13 @@ def _business_block(name, record_tag, rows, fields, question):
                 "gross": ("Total order value", "Total order value"),
             }[metric]
             note = {
-                "gross": "Summed as quantity x unit_price per record.",
-                "net": ("Net = quantity x unit_price, minus discount, "
-                        "plus tax per record."),
+                "gross": (
+                    "Summed as quantity x %s per record." % price
+                    if price_is_unit and qty and price else
+                    "Summed the %s column per record." % (price or "amount")),
+                "net": ("Net = %s, minus discount, plus tax per record."
+                        % ("quantity x unit_price" if price_is_unit and qty
+                           else (price or "line amount"))),
                 "tax": ("Tax summed per record, on the discounted line "
                         "value."),
                 "discount": "Discount summed per record.",
@@ -3082,18 +3398,21 @@ class DocsMixin:
         for _name, path in reversed(getattr(self, "_received_sources", [])
                                     or []):
             if (path not in seen
-                    and os.path.splitext(path)[1].lower() in DOCS_DATA_EXT
+                    and _is_data_file(path)
                     and os.path.isfile(path)):
                 out.append(path)
                 seen.add(path)
         for _name, path in reversed(self._docs_inbox_files()):
             if (path not in seen
-                    and os.path.splitext(path)[1].lower() in DOCS_DATA_EXT
+                    and _is_data_file(path)
                     and os.path.isfile(path)):
                 out.append(path)
                 seen.add(path)
         for f in ((self.docs or {}).get("files") or []):
             f = str(f)
+            # the archive can hold thousands of prose pages: a text file is
+            # only read as data while it is a received upload or in the
+            # inbox, never by scanning every Markdown page for a table
             if (f not in seen
                     and os.path.splitext(f)[1].lower() in DOCS_DATA_EXT
                     and os.path.isfile(f)):
@@ -3104,8 +3423,8 @@ class DocsMixin:
     def _docs_business_answer(self, text):
         """Answer a business question from the newest uploaded data file.
 
-        Records are parsed back from XML/CSV/JSON, every figure is arithmetic
-        over
+        Records are parsed back from XML/CSV/JSON and from text files that
+        hold a table or labelled figures, every figure is arithmetic over
         those records, money is grouped per currency, and the source file is
         cited. A metric the file lacks is a named refusal, so neither the
         databases tool nor the web can answer over data already on file.
