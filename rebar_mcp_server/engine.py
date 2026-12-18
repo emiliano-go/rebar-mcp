@@ -111,6 +111,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(HERE)
 
 
+def user_dir_name(user):
+    """One user id as a single directory name under the data root's users/.
+
+    The id arrives from the MCP caller (`rebar_open_session`), so it is not
+    allowed to name a path: `..` or an absolute name would put the workspace,
+    its archives and the 0700 chmod outside the root that isolates users.
+    @param user - the requested user id.
+    @returns the id, unchanged, when it is one plain path component.
+    @throws ValueError when it is empty, a path, or a reserved name.
+    """
+    uid = str(user)
+    drive, _ = os.path.splitdrive(uid)
+    if (uid in ("", ".", "..") or "\x00" in uid or drive
+            or os.path.isabs(uid) or os.sep in uid
+            or (os.altsep is not None and os.altsep in uid)):
+        raise ValueError(
+            "invalid user %r: a plain name with no path parts is required"
+            % (user,))
+    return uid
+
+
 def __getattr__(name):
     # tool_ctl.REG for benches/tests: resolve through shared at access
     # time so REBAR_REGISTRY_FILE redirection after import still lands
@@ -657,11 +678,16 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # policy: the harness's access-control plug-in (rebar_access).
         # None = default open (workspace isolation is the boundary);
         # anything injected is wrapped fail-closed by SafePolicy.
-        self.user = user
+        self.user = user_dir_name(user)
         # the root holds users/ and orgs/: keeping it addressable is what lets
         # the organisation layer live beside the workspaces it is shared by
-        self.root = data or DATA
-        self.data = os.path.join(self.root, "users", user)
+        self.root = os.path.abspath(data or DATA)
+        self.data = os.path.join(self.root, "users", self.user)
+        # Belt and braces for the rule above: a platform whose separator is
+        # not the one we checked still cannot resolve outside users/.
+        users_root = os.path.join(self.root, "users")
+        if os.path.commonpath([os.path.abspath(self.data), users_root]) != users_root:
+            raise ValueError("invalid user %r: it leaves the data root" % (user,))
         os.makedirs(self.data, exist_ok=True)
         try:
             os.chmod(self.data, 0o700)
