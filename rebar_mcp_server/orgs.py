@@ -26,6 +26,7 @@ is returned once, only its SHA-256 hash is stored, and it is single-use by
 default. Every mutating call appends one audit row naming the actor and the
 target but never a secret value or the text of a request.
 """
+import calendar
 import contextlib
 import hashlib
 import json
@@ -81,7 +82,9 @@ def _today():
 
 def _parse_when(value):
     try:
-        return time.mktime(time.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ"))
+        # The stored stamps are UTC (_now uses gmtime); mktime would read the
+        # same text as local time and move every expiry by the zone offset.
+        return calendar.timegm(time.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return 0.0
 
@@ -149,13 +152,19 @@ def _atomic_json(path, obj, mode=0o600):
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, mode=0o700, exist_ok=True)
     tmp = path + ".tmp-%d-%d" % (os.getpid(), threading.get_ident())
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, indent=1, sort_keys=True)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        # A failed write must not leave a half document beside the real one.
+        with contextlib.suppress(OSError):
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def _read_json(path, default):
@@ -165,6 +174,29 @@ def _read_json(path, default):
     except (OSError, ValueError):
         return default
     return value if isinstance(value, type(default)) else default
+
+
+def _read_json_strict(path, default, what):
+    """Like _read_json, but a document that exists and is unreadable refuses.
+
+    Every caller is about to rewrite the document from what it read. Treating
+    corruption as "empty" there would silently replace a whole members list or
+    secret store with the one row being written, so a broken file is reported
+    instead of overwritten.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        return default
+    except OSError:
+        return default
+    except ValueError:
+        raise OrgError("store_corrupt",
+                       "%s is not readable JSON" % what) from None
+    if not isinstance(value, type(default)):
+        raise OrgError("store_corrupt", "%s has the wrong shape" % what)
+    return value
 
 
 def _inside(path, root):
@@ -285,6 +317,21 @@ class OrgStore:
         members = doc.get("members") if isinstance(doc, dict) else None
         return members if isinstance(members, dict) else {}
 
+    def _read_members_for_write(self, org):
+        """The member map, or a refusal when the file cannot be trusted.
+
+        A write is about to replace this document, so a corrupt file is never
+        read as an empty organisation: that would drop every other member.
+        """
+        doc = _read_json_strict(self._org_path(org, "members.json"), {},
+                                "the organisation's members file")
+        members = doc.get("members")
+        if not isinstance(members, dict) or any(
+                not isinstance(entry, dict) for entry in members.values()):
+            raise OrgError("store_corrupt",
+                           "the organisation's members file is not a member map")
+        return members
+
     def member_uids(self, org):
         """The people of one organisation, for bounded cross-workspace scans.
 
@@ -300,6 +347,23 @@ class OrgStore:
         doc = _read_json(self._org_path(org, "invites.json"), {})
         invites = doc.get("invites") if isinstance(doc, dict) else None
         return invites if isinstance(invites, dict) else {}
+
+    def _read_invites_for_write(self, org):
+        doc = _read_json_strict(self._org_path(org, "invites.json"), {},
+                                "the organisation's invites file")
+        invites = doc.get("invites")
+        if not isinstance(invites, dict):
+            raise OrgError("store_corrupt",
+                           "the organisation's invites file is not an invite map")
+        return invites
+
+    def _read_secrets_for_write(self, org):
+        return _read_json_strict(self._org_path(org, "secrets.json"), {},
+                                 "the organisation's secrets file")
+
+    def _read_usage_for_write(self, org):
+        return _read_json_strict(self._org_path(org, "usage.json"), {},
+                                 "the organisation's usage file")
 
     def _write_members(self, org, members):
         _atomic_json(self._org_path(org, "members.json"),
@@ -422,6 +486,9 @@ class OrgStore:
         for org in org_names:
             if not valid_org_id(org):
                 continue
+            doc = _read_json(os.path.join(self.orgs_root, org, "org.json"), {})
+            if doc.get("deleted"):
+                continue
             for uid in self._read_members(org):
                 if valid_uid(uid):
                     people.add(uid)
@@ -459,11 +526,21 @@ class OrgStore:
         with _file_lock(os.path.join(self.orgs_root, ".create.lock")):
             org = wanted
             n = 2
-            while os.path.isdir(os.path.join(self.orgs_root, org)):
-                org = "%s-%d" % (wanted[:30], n)
-                n += 1
+            while True:
+                try:
+                    os.makedirs(self.org_dir(org), mode=0o700)
+                    break
+                except FileExistsError:
+                    # A directory, a file or a leftover symlink all reserve
+                    # the name; a plain file used to turn create into a 500.
+                    org = "%s-%d" % (wanted[:30], n)
+                    n += 1
+                    if n > 1000:
+                        return OrgError(
+                            "org_exists",
+                            "no free organisation id near %s" % wanted
+                        ).payload()
             path = self.org_dir(org)
-            os.makedirs(path, mode=0o700)
             doc = {"version": 1, "id": org, "name": display, "slug": org,
                    "owner": owner, "created": _now(), "updated": _now(),
                    "join_mode": DEFAULT_JOIN_MODE,
@@ -597,7 +674,7 @@ class OrgStore:
                 if not valid_uid(uid):
                     return OrgError("invalid_user",
                                     "user must be a plain workspace name").payload()
-                members = self._read_members(org)
+                members = self._read_members_for_write(org)
                 if uid in members:
                     return OrgError("already_member",
                                     "%s is already a member" % uid).payload()
@@ -623,7 +700,7 @@ class OrgStore:
                     return OrgError("invalid_role",
                                     "role must be one of %s"
                                     % ", ".join(ROLES)).payload()
-                members = self._read_members(org)
+                members = self._read_members_for_write(org)
                 if uid not in members:
                     return OrgError("not_member",
                                     "%s is not a member" % uid).payload()
@@ -633,7 +710,7 @@ class OrgStore:
                                         "only the owner can transfer ownership"
                                         ).payload()
                     old = self._member_role(members, doc.get("owner"))
-                    if old:
+                    if old and isinstance(members.get(doc["owner"]), dict):
                         members[doc["owner"]]["role"] = "admin"
                     doc["owner"] = uid
                     self._write_org(org, doc)
@@ -655,7 +732,7 @@ class OrgStore:
             with _file_lock(self._lock_path(org)):
                 doc = self._read_org(org)
                 actor_role = self._require(org, actor, "admin", doc=doc)
-                members = self._read_members(org)
+                members = self._read_members_for_write(org)
                 if uid not in members:
                     return OrgError("not_member",
                                     "%s is not a member" % uid).payload()
@@ -682,7 +759,7 @@ class OrgStore:
             with _file_lock(self._lock_path(org)):
                 doc = self._read_org(org)
                 self._require(org, actor, doc=doc)
-                members = self._read_members(org)
+                members = self._read_members_for_write(org)
                 if actor == doc.get("owner"):
                     return OrgError("owner_must_transfer",
                                     "transfer ownership before leaving"
@@ -719,7 +796,7 @@ class OrgStore:
                                     "email is not an address").payload()
                 code = secrets.token_urlsafe(24)
                 inv_id = secrets.token_hex(8)
-                invites = self._read_invites(org)
+                invites = self._read_invites_for_write(org)
                 invites[inv_id] = {
                     "id": inv_id,
                     "code_hash": hashlib.sha256(code.encode()).hexdigest(),
@@ -762,7 +839,7 @@ class OrgStore:
         try:
             with _file_lock(self._lock_path(org)):
                 self._require(org, actor, "admin")
-                invites = self._read_invites(org)
+                invites = self._read_invites_for_write(org)
                 hit = invites.get(invite)
                 if not isinstance(hit, dict):
                     return OrgError("not_found", "no such invite").payload()
@@ -773,23 +850,33 @@ class OrgStore:
         except OrgError as exc:
             return exc.payload()
 
-    def accept_invite(self, code, actor):
+    def accept_invite(self, code, actor, org=None):
+        """Redeem one invite code, optionally only inside one organisation.
+
+        ``org`` is the organisation the request named. Without it the code is
+        a capability that finds its own organisation (the accept endpoint);
+        with it, a code minted elsewhere must not quietly join a different
+        organisation than the one in the URL.
+        """
         actor = str(actor or "")
         if not valid_uid(actor):
             return OrgError("forbidden",
                             "an authenticated person is required").payload()
+        if org is not None and not valid_org_id(org):
+            return OrgError("invalid_org", "invalid organisation id").payload()
         digest = hashlib.sha256(str(code or "").encode()).hexdigest()
         try:
-            names = sorted(os.listdir(self.orgs_root))
+            names = [org] if org is not None else sorted(
+                os.listdir(self.orgs_root))
         except OSError:
             names = []
-        for org in names:
-            if not valid_org_id(org):
+        for name in names:
+            if not valid_org_id(name):
                 continue
             try:
-                with _file_lock(self._lock_path(org)):
-                    doc = self._read_org(org)
-                    invites = self._read_invites(org)
+                with _file_lock(self._lock_path(name)):
+                    doc = self._read_org(name)
+                    invites = self._read_invites_for_write(name)
                     hit = next((inv for inv in invites.values()
                                 if isinstance(inv, dict)
                                 and inv.get("code_hash") == digest), None)
@@ -804,11 +891,11 @@ class OrgStore:
                     if int(hit.get("uses") or 0) >= int(hit.get("max_uses") or 1):
                         return OrgError("invite_used",
                                         "this invite has no uses left").payload()
-                    members = self._read_members(org)
+                    members = self._read_members_for_write(name)
                     if actor in members:
                         return OrgError("already_member",
                                         "you are already a member of %s"
-                                        % org).payload()
+                                        % name).payload()
                     cap = int((doc.get("quota") or {}).get("max_members") or 0)
                     if cap > 0 and len(members) >= cap:
                         return OrgError("quota_exceeded",
@@ -826,14 +913,20 @@ class OrgStore:
                                       "joined": _now(),
                                       "invited_by": hit.get("created_by")}
                     hit["uses"] = int(hit.get("uses") or 0) + 1
-                    hit.setdefault("accepted_by", []).append(actor)
-                    self._write_members(org, members)
-                    self._write_invites(org, invites)
-                    self._audit(org, "invite.accept", actor, hit.get("id"),
+                    accepted = hit.get("accepted_by")
+                    if not isinstance(accepted, list):
+                        accepted = []
+                    accepted.append(actor)
+                    hit["accepted_by"] = accepted
+                    self._write_members(name, members)
+                    self._write_invites(name, invites)
+                    self._audit(name, "invite.accept", actor, hit.get("id"),
                                 {"role": members[actor]["role"]})
-                    return {"ok": True, "org": org, "user": actor,
+                    return {"ok": True, "org": name, "user": actor,
                             "role": members[actor]["role"]}
-            except OrgError:
+            except OrgError as exc:
+                if exc.code == "store_corrupt":
+                    return exc.payload()
                 continue
         return OrgError("invite_invalid",
                         "no invite matches that code").payload()
@@ -844,7 +937,14 @@ class OrgStore:
             return OrgError("forbidden",
                             "an authenticated person is required").payload()
         if code:
-            return self.accept_invite(code, actor)
+            if not valid_org_id(org):
+                return OrgError("invalid_org",
+                                "invalid organisation id").payload()
+            try:
+                self._read_org(org)
+            except OrgError as exc:
+                return exc.payload()
+            return self.accept_invite(code, actor, org=org)
         try:
             with _file_lock(self._lock_path(org)):
                 doc = self._read_org(org)
@@ -852,7 +952,7 @@ class OrgStore:
                     return OrgError("invite_required",
                                     "%s does not accept open joins" % org
                                     ).payload()
-                members = self._read_members(org)
+                members = self._read_members_for_write(org)
                 if actor in members:
                     return OrgError("already_member",
                                     "you are already a member of %s"
@@ -985,7 +1085,7 @@ class OrgStore:
             with _file_lock(self._lock_path(org)):
                 self._require(org, actor, "admin")
                 path = self._org_path(org, "secrets.json")
-                data = _read_json(path, {})
+                data = self._read_secrets_for_write(org)
                 data[name] = value
                 _atomic_json(path, data, mode=0o600)
                 self._audit(org, "secret.set", actor, name, {})
@@ -999,7 +1099,7 @@ class OrgStore:
             with _file_lock(self._lock_path(org)):
                 self._require(org, actor, "admin")
                 path = self._org_path(org, "secrets.json")
-                data = _read_json(path, {})
+                data = self._read_secrets_for_write(org)
                 if name not in data:
                     return OrgError("not_found",
                                     "no such secret").payload()
@@ -1038,7 +1138,7 @@ class OrgStore:
                                     ).payload()
                 limits = doc.get("quota") or {}
                 now = int(time.time())
-                usage = _read_json(self._org_path(org, "usage.json"), {})
+                usage = self._read_usage_for_write(org)
                 minute = usage.get("minute") if isinstance(
                     usage.get("minute"), dict) else {}
                 day = usage.get("day") if isinstance(usage.get("day"),
