@@ -265,8 +265,15 @@ class CrudMixin:
         for r in records:
             if not _same_subject(r.get(name_field), rec.get(name_field)):
                 continue
+            # valid_from/stated_since are bookkeeping, not what the caller
+            # said: a restatement of the same item carries a fresh write
+            # stamp, and counting it as a change bumped the record's window
+            # (and journalled an empty edit) for a sentence that changed
+            # nothing. Only a value the caller actually supplied can grow a
+            # set member; a real correction still reaches the value branch.
             grew = {k: v for k, v in rec.items()
-                    if k not in ("id", "created") and v is not None
+                    if k not in ("id", "created", "valid_from",
+                                 "stated_since") and v is not None
                     and r.get(k) != v}
             if grew:
                 before = dict(r)
@@ -282,6 +289,11 @@ class CrudMixin:
                         # said now, and the sentence named no date: the value did
                         # not begin in the year the value it replaces began
                         r.pop("stated_since", None)
+                    else:
+                        # a dated correction moves the window's start too; the
+                        # field is bookkeeping, so it is applied here with the
+                        # value rather than riding in `grew`
+                        r["stated_since"] = rec["stated_since"]
                 r.update(grew)
                 self._save(tool, records)
                 self._journal(tool, "edit", before, r)

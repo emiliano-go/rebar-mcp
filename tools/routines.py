@@ -7,6 +7,7 @@ import time
 
 from core_py import capture# noqa: F401
 from core_py import sqlite_store
+from core_py.reason_chain import facts_chain
 
 
 from tools import db_tool# noqa: F401
@@ -354,6 +355,26 @@ class RoutinesMixin:
                             hits.append(r)
         if hits:
             return _done(hits)
+        # A possessive chain ("Solar's provider's provider") is several reads
+        # of the facts store. The flat matcher below only ever sees the first
+        # hop, because that is the record sharing its words; walking the chain
+        # here answers the question that was asked, and a chain that cannot be
+        # finished refuses with the hops it did read instead of returning an
+        # earlier hop as if it were the end.
+        _chain = (facts_chain(self._read("facts"), text)
+                  if os.environ.get("REBAR_FACTS_CHAIN", "1") == "1"
+                  else None)
+        if _chain is not None:
+            if _chain["mode"] == "act":
+                return {"status": "done", "tool": "facts",
+                        "action": "query", "records": _chain["records"],
+                        "rationale": _chain["steps"],
+                        "note": "resolved: " + "; ".join(_chain["steps"])}
+            if _chain.get("started"):
+                return {"status": "abstain", "reason": "nonexistent",
+                        "tool": "facts",
+                        "note": ("the chain stopped at: %s"
+                                 % "; ".join(_chain["steps"]))}
         if not re.search(r"\b(what|which|who|where|when|how)\b", low_t):
             return None
         # Bare what-is questions belong to the archive (with the facts
@@ -523,6 +544,17 @@ class RoutinesMixin:
             if not fn:
                 continue
             v = fn(target)
+            if v is None and ftype == "person" \
+                    and getattr(self, "_assign_target", False):
+                # "assign the login issue to Pablo": the target is already
+                # the person, with no "with" anchor for the extractor
+                v = self._snap_person(target.strip())
+            if v is None and ftype == "place":
+                # a place extractor wants its preposition ("in Berlin"), but
+                # an edit target is already the value: "move Ana to Berlin"
+                # named the city and nothing else. Adding the frame here
+                # keeps create extraction unchanged.
+                v = fn("in " + target)
             if v is not None:
                 changes = {f: v}
                 # "to Monday at 9am" names a day AND a clock; taking only the

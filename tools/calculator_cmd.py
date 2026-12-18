@@ -15,8 +15,10 @@ named refusal rather than an exception.
 import ast
 import decimal
 import math
+import os
 import re
 import unicodedata
+from fractions import Fraction
 
 from core_py.shared import BUILTIN_SPECS
 
@@ -32,9 +34,24 @@ MAX_INPUT = 400
 PRECISION = 50
 DISPLAY_DIGITS = 12
 
+# A dependent chain is read one step at a time, and each step's result is fed
+# to the next as an exact value. Three is the budget: longer chains are the
+# plan layer's job (it can show its work), and an unbounded rewrite loop in a
+# calculator is how a sentence about arithmetic becomes a program.
+MAX_CHAIN_STEPS = 3
+
+# The two evaluations (exact rational, 50-digit decimal) must agree to this
+# relative tolerance before an answer is spoken. They are the same arithmetic
+# on the same tree, so a larger gap means a bug in one of them, not rounding.
+EXACT_TOLERANCE = decimal.Decimal("1e-9")
+
 
 class CalcError(ValueError):
     """An arithmetic expression that cannot be evaluated honestly."""
+
+
+class _NotExact(CalcError):
+    """The expression has no exact rational value (a fractional power)."""
 
 
 # Typographic symbols a person or a document may use for the four operators.
@@ -249,6 +266,235 @@ def format_number(value):
     return format(rounded, "g")
 
 
+# --------------------------------------------------------------------------
+# exact rational evaluation: the second opinion the decimal answer is
+# checked against (the verifier arm of the reasoning bench)
+
+def _exact_bound(value):
+    if (len(str(abs(value.numerator))) > MAX_DIGITS
+            or len(str(value.denominator)) > MAX_DIGITS):
+        raise CalcError("that result is too large")
+    return value
+
+
+def _exact_node(node):
+    """The same tree as _node, evaluated in Fractions instead of Decimals."""
+    if isinstance(node, ast.Constant):
+        value = node.value
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise CalcError("only numbers are allowed")
+        if len(str(value)) > MAX_DIGITS:
+            raise CalcError("that number is too long")
+        return Fraction(str(value))
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op,
+                                                   (ast.UAdd, ast.USub)):
+        value = _exact_node(node.operand)
+        return -value if isinstance(node.op, ast.USub) else value
+    if isinstance(node, ast.BinOp):
+        left = _exact_node(node.left)
+        right = _exact_node(node.right)
+        op = node.op
+        if isinstance(op, ast.Add):
+            return _exact_bound(left + right)
+        if isinstance(op, ast.Sub):
+            return _exact_bound(left - right)
+        if isinstance(op, ast.Mult):
+            return _exact_bound(left * right)
+        if isinstance(op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+            raise CalcError("I can't divide by zero.")
+        if isinstance(op, ast.Div):
+            return _exact_bound(left / right)
+        if isinstance(op, ast.FloorDiv):
+            return _exact_bound(Fraction(left // right))
+        if isinstance(op, ast.Mod):
+            return _exact_bound(Fraction(left % right))
+        if isinstance(op, ast.Pow):
+            if right.denominator != 1:
+                raise _NotExact("that power has no exact form")
+            power = right.numerator
+            if abs(power) > MAX_EXPONENT:
+                raise CalcError("the exponent is too large (I stop at %d)"
+                                % MAX_EXPONENT)
+            if left == 0 and power < 0:
+                raise CalcError("I can't divide by zero.")
+            return _exact_bound(left ** power)
+    raise CalcError("I only do arithmetic on numbers")
+
+
+def exact_value(expression):
+    """The expression as an exact Fraction, or None when it has none."""
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError:
+        return None
+    try:
+        return _exact_node(tree.body)
+    except CalcError:
+        return None
+
+
+def format_exact(value):
+    """A Fraction as exact decimal text, or None if it does not terminate.
+
+    1/3 has no finite decimal form and is left to the decimal display; 1/2,
+    1/8 and 100/3*3 do, and printing them exactly is what stops the answer
+    from being "1.00000000000" for one.
+    """
+    if value.denominator == 1:
+        return str(value.numerator)
+    d = value.denominator
+    twos = fives = 0
+    while d % 2 == 0:
+        d //= 2
+        twos += 1
+    while d % 5 == 0:
+        d //= 5
+        fives += 1
+    if d != 1:
+        return None
+    places = max(twos, fives)
+    if places > 60:
+        return None
+    scaled = value * (10 ** places)
+    digits = str(abs(scaled.numerator)).rjust(places + 1, "0")
+    text = (digits[:-places] + "." + digits[-places:]).rstrip("0").rstrip(".")
+    if value < 0:
+        text = "-" + text
+    return text or "0"
+
+
+def _step_text(value, expression):
+    """A step result written so the next step can read it back exactly.
+
+    A terminating exact value is its decimal text; a repeating one is the
+    fraction itself, because "0.333333333333" fed to a later multiplication
+    is a different number from the third that produced it.
+    """
+    exact = exact_value(expression)
+    if exact is not None:
+        text = format_exact(exact)
+        if text is not None:
+            return text
+        return "(%d/%d)" % (exact.numerator, exact.denominator)
+    return format_number(value)
+
+
+def verified_number(value, expression):
+    """-> (display text, None) or (None, refusal) from two evaluations."""
+    exact = (exact_value(expression)
+             if os.environ.get("REBAR_EXACT_ARITH", "1") == "1" else None)
+    if exact is not None:
+        approx = (decimal.Decimal(exact.numerator)
+                  / decimal.Decimal(exact.denominator))
+        scale = max(abs(approx), decimal.Decimal(1))
+        if abs(approx - value) > scale * EXACT_TOLERANCE:
+            return None, ("the exact and decimal evaluations disagree, "
+                          "so I won't guess which is right")
+        text = format_exact(exact)
+        if text is not None:
+            return text, None
+    return format_number(value), None
+
+
+# --------------------------------------------------------------------------
+# dependent chains: "what is 17 plus 26, then multiply that by 3"
+
+_CHAIN_MARK = re.compile(
+    r"\s*(?:,\s*)?(?:and\s+then|then|after\s+that|next)\s+", re.I)
+_ANAPHOR = re.compile(
+    r"\b(?:that(?:\s+(?:result|number|total))?|it|this(?:\s+result)?|"
+    r"the\s+(?:result|answer|total))\b", re.I)
+# "multiply (43) by 3" -> "(43) * 3": the phrase names the operand order
+_STEP_OPS = [
+    (re.compile(r"^multiply\s+(.+?)\s+by\s+(.+)$", re.I), r"(\1) * (\2)"),
+    (re.compile(r"^divide\s+(.+?)\s+by\s+(.+)$", re.I), r"(\1) / (\2)"),
+    (re.compile(r"^add\s+(.+?)\s+to\s+(.+)$", re.I), r"(\2) + (\1)"),
+    (re.compile(r"^subtract\s+(.+?)\s+from\s+(.+)$", re.I), r"(\2) - (\1)"),
+    (re.compile(r"^take\s+(.+)$", re.I), r"\1"),
+]
+# a step that names no operand continues the previous one: "then multiply by 3"
+_BARE_OPS = [
+    (re.compile(r"^multiply\s+by\s+(.+)$", re.I), r"* (\1)"),
+    (re.compile(r"^divide\s+by\s+(.+)$", re.I), r"/ (\1)"),
+    (re.compile(r"^add\s+(.+)$", re.I), r"+ (\1)"),
+    (re.compile(r"^subtract\s+(.+)$", re.I), r"- (\1)"),
+    (re.compile(r"^double$", re.I), r"* 2"),
+    (re.compile(r"^halve$", re.I), r"/ 2"),
+]
+
+
+def _step_expression(segment, previous):
+    """The next step as an expression, or None when it is not a step."""
+    seg = segment.strip().strip("?.!")
+    if not seg:
+        return None
+    # a bare number needs no brackets; a fraction or a sum does, or the next
+    # operator would bind inside it ((10/3) + 1 is not 10/3 + 1)
+    bare = _strip_outer_parens(previous)
+    prev = "(%s)" % bare if re.search(r"[+\-*/% ]", bare) else bare
+    referenced = bool(_ANAPHOR.search(seg))
+    if referenced:
+        seg = _ANAPHOR.sub(prev, seg)
+    for rx, rep in _STEP_OPS:
+        m = rx.match(seg)
+        if m:
+            return m.expand(rep)
+    for rx, rep in _BARE_OPS:
+        m = rx.match(seg)
+        if m:
+            return prev + " " + m.expand(rep)
+    return None
+
+
+def chained_calculation(text):
+    """A dependent arithmetic chain as a tool result, or None.
+
+    None means "not a chain" and the ordinary path still owns the sentence; a
+    dict is the answer, including an honest refusal when a step that looked
+    like arithmetic could not be evaluated.
+    """
+    if os.environ.get("REBAR_REASON_CHAIN", "1") != "1":
+        return None
+    segments = _CHAIN_MARK.split(_fold_symbols(text).strip())
+    if len(segments) < 2 or len(segments) > MAX_CHAIN_STEPS + 1:
+        return None
+    first = parse_expression(segments[0])
+    if first is None or first[1] is None:
+        return None
+    expr = first[0]
+    try:
+        value = evaluate(expr)
+    except CalcError:
+        return None          # the first clause alone is not answerable
+    shown, bad = verified_number(value, expr)
+    if bad:
+        return _refuse(display_expression(expr), bad)
+    steps = [(display_expression(expr), shown)]
+    for number, segment in enumerate(segments[1:], start=2):
+        step = _step_expression(segment, _step_text(value, expr))
+        if step is None:
+            return None      # not a dependent step: let the pipeline decide
+        got = parse_expression(step)
+        if got is None or got[1] is None:
+            return None
+        expr = got[0]
+        try:
+            value = evaluate(expr)
+        except CalcError as exc:
+            return _refuse(
+                "; ".join(s[0] for s in steps),
+                "step %d could not be computed: %s" % (number, exc))
+        shown, bad = verified_number(value, expr)
+        if bad:
+            return _refuse(display_expression(expr), bad)
+        steps.append((display_expression(expr), shown))
+    return {"status": "done", "tool": "calculator", "action": "query",
+            "expression": "; ".join(s[0] for s in steps),
+            "result": steps[-1][1],
+            "value": "; ".join("%s = %s" % s for s in steps),
+            "steps": [{"expression": e, "value": v} for e, v in steps]}
+
+
 def _strip_outer_parens(expr):
     """'(5 ** 2)' -> '5 ** 2', but '(2 + 3) * 4' is left alone."""
     if not (expr.startswith("(") and expr.endswith(")")):
@@ -284,6 +530,9 @@ def _refuse(expr, detail):
 
 def calculation(text):
     """The arithmetic request as a tool result, or None if it is not one."""
+    chained = chained_calculation(text)
+    if chained is not None:
+        return chained
     got = parse_expression(text)
     if got is None:
         return None
@@ -294,7 +543,9 @@ def calculation(text):
         value = evaluate(expr)
     except CalcError as exc:
         return _refuse(expr, str(exc))
-    shown = format_number(value)
+    shown, bad = verified_number(value, expr)
+    if bad:
+        return _refuse(expr, bad)
     return {"status": "done", "tool": "calculator", "action": "query",
             "expression": display_expression(expr), "result": shown,
             "value": "%s = %s" % (display_expression(expr), shown)}

@@ -47,3 +47,18 @@ python3 tests/test_tools_only.py       # declaration contract
 python3 tests/test_all_tools.py        # every record tool through the engine
 python3 tests/test_mcp_roundtrip.py    # client -> MCP -> engine, all capabilities
 ```
+
+## Showcase fixture
+
+The record baseline the showcase script opens with is reproducible instead of
+being whatever a demo store has accumulated:
+
+```bash
+python3 -m tools.showcase_fixture --data-root /var/tmp/showcase-data
+python3 -m tools.showcase_fixture --data-root /var/tmp/showcase-data --check
+```
+
+`--replace --yes` rebuilds an existing workspace, but only after writing a
+verified tar.gz backup (default `~/.rebar/backups`); nothing is deleted when
+the backup cannot be written. Records live in `rebar.db` (SQLite), so seeding
+writes the store and never the legacy `*.json` mirrors beside it.
