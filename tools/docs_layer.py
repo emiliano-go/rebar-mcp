@@ -2607,8 +2607,13 @@ class DocsMixin:
                 # again" is different when the file was forgotten on purpose
                 detail = "every file in %s is forgotten" % src
             return {"status": "abstain", "reason": "no_tool", "detail": detail}
+        # the view a second ingest builds on: the same workspace archive keeps
+        # its earlier documents (see the assignment below)
+        _prev = self.docs if isinstance(self.docs, dict) else None
+        _prev_ctx = (_prev or {}).get("ctx") if _prev else None
+        _prev_files = list((_prev or {}).get("files") or [])
         try:
-            doc, L, ctx = ingest.ingest_files(kept)
+            doc, L, ctx = ingest.ingest_files(kept, base_ctx=_prev_ctx)
         except Exception as exc:
             # The organ refusing its own archive (a truncated document whose
             # length disagrees with the manifest is one) is an answer, not a
@@ -2633,9 +2638,20 @@ class DocsMixin:
             ctx["retrieval_k"] = harness_caps.get("retrieval_k", self.data)
         except Exception:
             pass
-        # a re-ingest replaces the archive: close the previous organ first
-        self._docs_drop()
-        self.docs = {"doc": doc, "L": L, "ctx": ctx, "files": kept,
+        # A second ingest into the same workspace archive ADDS to it: the
+        # organ archive is persistent, so replacing the loaded view would
+        # make the documents read a moment ago unsearchable while they are
+        # still on disk (the reported bug: ingest folder A, then folder B,
+        # and only B answers). ingest_files merges into the previous context
+        # when it belongs to the same archive and starts a fresh view when
+        # the workspace changed; the organ process is only closed when the
+        # view it served is really being dropped.
+        _same_archive = (isinstance(ctx, dict) and isinstance(_prev_ctx, dict)
+                         and ctx.get("rust") is _prev_ctx.get("rust"))
+        if not _same_archive:
+            self._docs_drop()
+        _all_files = _prev_files + [f for f in kept if f not in _prev_files]
+        self.docs = {"doc": doc, "L": L, "ctx": ctx, "files": _all_files,
                      "skipped": skipped, "source": src}
         # manifest: a fresh instance lazily re-ingests the same folders, so
         # the archive survives restarts (files are re-read, so edits are
