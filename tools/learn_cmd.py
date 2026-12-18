@@ -41,6 +41,15 @@ _COMPOUND_COMMA_RE = re.compile(
             key=len, reverse=True)),
     re.I)
 
+# A half that opens with one of these is a fronted context phrase, not a
+# request: "to my shopping list, add milk" and "with Ana at 2pm, schedule a
+# meeting" modify the request that follows. Routing alone sees a tool in them
+# (and "list" even reads as a query verb), so the splitter has to look at the
+# shape, not the score.
+_CONTEXT_LEAD_RE = re.compile(
+    r"^(?:to|with|for|on|in|at|from|about|by|of|regarding|as for|"
+    r"when|after|before|during|under|over)\b", re.I)
+
 
 LEARN_FORGET_RE = re.compile(
     r'^forget (?:the\s+)?alias (?:for\s+)?["\']?(.{2,60}?)["\']?[?.!]*$', re.I)
@@ -2522,8 +2531,17 @@ class LearnCmdMixin:
                     # The left half has to be a request of its own: "no, add
                     # milk" leads with a discourse marker, and splitting it
                     # off would answer "no" and lose the request that
-                    # followed.
-                    if left and right and self.route(left) is not None:
+                    # followed. Routing alone does not prove that - a fronted
+                    # destination or context phrase routes to a tool ("to my
+                    # shopping list, add milk", "with Ana at 2pm, schedule a
+                    # meeting") while asking for nothing, and splitting it
+                    # off answered the context phrase instead of the request
+                    # it modifies. A request carries a command verb.
+                    if left and right and self.route(left) is not None \
+                            and not _CONTEXT_LEAD_RE.match(left) \
+                            and _verb_hit(left.lower(),
+                                          CREATE_VERBS + DELETE_VERBS
+                                          + EDIT_VERBS + QUERY_VERBS):
                         return [left, right]
         if at < 0:
             if os.environ.get("REBAR_CLAUSE_SPLIT", "0") == "1":
