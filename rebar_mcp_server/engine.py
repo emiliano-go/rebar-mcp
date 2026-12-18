@@ -744,7 +744,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         self._call_hooks = None
         self._active_ctx = None
         self.docs = None        # loaded document archive (see docs layer)
-        self.databases = db_tool.DatabaseLayer(self.data)
+        self.databases = db_tool.DatabaseLayer(
+            self.data, path_check=self._database_path_check)
         self._research_run = None  # tests inject a fake research loop
         self._last_export = None   # last list answer a download can replay
         self._last_list = None     # last plain record list an export can replay

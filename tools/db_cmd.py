@@ -7,6 +7,22 @@ from core_py.shared import BUILTIN_SPECS
 
 
 class DbMixin:
+    def _database_path_check(self, path, action="query"):
+        """Authorise one concrete database file for this user.
+
+        The manifest is re-read at every open, so this is the check that a
+        path edited into databases.json (or a policy that changed after
+        connect) has to pass again.
+        """
+        req = {
+            "kind": "databases", "tool": "databases", "action": action,
+            "mutation": action == "connect",
+            "spec": BUILTIN_SPECS["databases"]}
+        if path:
+            req["path"] = path
+        ok, note = self.policy.allowed(self.user, req)
+        return ok, note
+
     def _database_command(self, text, low):
         """Connect/list a sqlite database, or answer a question over one.
 
@@ -37,11 +53,7 @@ class DbMixin:
                         path = cand
                         break
             mname = re.search(r"\bas\s+([a-z0-9_-]+)\s*$", low)
-            ok, note = self.policy.allowed(self.user, {
-                "kind": "databases", "tool": "databases",
-                "action": "connect", "mutation": True,
-                "path": path,
-                "spec": BUILTIN_SPECS["databases"]})
+            ok, note = self._database_path_check(path, "connect")
             if not ok:
                 return {"status": "abstain", "reason": "access_denied",
                         "tool": "databases", "action": "connect",
@@ -98,9 +110,7 @@ class DbMixin:
             return None
         if not (dbish or self._database_intent(low)):
             return None
-        ok, note = self.policy.allowed(self.user, {
-            "kind": "databases", "tool": "databases", "action": "query",
-            "mutation": False, "spec": BUILTIN_SPECS["databases"]})
+        ok, note = self._database_path_check(None, "query")
         if not ok:
             return {"status": "abstain", "reason": "access_denied",
                     "tool": "databases", "action": "query", "note": note}

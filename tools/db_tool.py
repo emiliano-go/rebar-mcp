@@ -98,16 +98,50 @@ def _qident(name):
 class DatabaseLayer:
     """Connected databases for one owner, persisted as a manifest file."""
 
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, path_check=None):
         self.dir = data_dir
         self.data_dir = data_dir
         self.file = os.path.join(data_dir, "databases.json")
+        # The manifest is a file the process did not write this turn: a row
+        # edited or imported into it can name any sqlite file. The check runs
+        # again at open time, so a stored path is never a standing grant.
+        self.path_check = path_check
         self.dbs = {}
         if os.path.exists(self.file):
             try:
-                self.dbs = json.load(open(self.file)) or {}
+                raw = json.load(open(self.file)) or {}
             except Exception:
-                self.dbs = {}
+                raw = {}
+            if isinstance(raw, dict):
+                for name, db in raw.items():
+                    if not isinstance(db, dict):
+                        continue
+                    path = db.get("path")
+                    if not isinstance(path, str) or not path:
+                        continue
+                    db = dict(db)
+                    db["path"] = os.path.abspath(os.path.expanduser(path))
+                    if not isinstance(db.get("tables"), dict):
+                        db["tables"] = {}
+                    self.dbs[str(name)] = db
+
+    def _check(self, path, action="query"):
+        """(ok, note) from the active policy for one concrete file."""
+        if self.path_check is None:
+            return True, None
+        try:
+            ok, note = self.path_check(path, action)
+            return bool(ok), note
+        except Exception as exc:      # a broken policy check fails closed
+            return False, "the access check failed (%s)" % (
+                type(exc).__name__,)
+
+    def _connect(self, path, action="query"):
+        """A read-only connection, after the stored path is authorised again."""
+        ok, note = self._check(path, action)
+        if not ok:
+            raise PermissionError(note or "access denied")
+        return sqlite3.connect(_ro_uri(path), uri=True)
 
     def _save(self):
         os.makedirs(self.dir, exist_ok=True)
@@ -123,6 +157,9 @@ class DatabaseLayer:
         measures, the rest dimensions) and stored like any other manifest,
         so the question engine never treats a file differently.
         """
+        ok, note = self._check(path, "connect")
+        if not ok:
+            return None, "access denied: %s" % (note or "not allowed")
         name = name or os.path.splitext(os.path.basename(path))[0]
         safe = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "data"
         idir = os.path.join(self.data_dir, "dbimports")
@@ -207,6 +244,9 @@ class DatabaseLayer:
         path = os.path.abspath(os.path.expanduser(path))
         if not os.path.exists(path):
             return None, "no file at %s" % path
+        ok, note = self._check(path, "connect")
+        if not ok:
+            return None, "access denied: %s" % (note or "not allowed")
         if path.lower().endswith(".csv"):
             return self.connect_csv(path, name)
         try:
@@ -221,7 +261,10 @@ class DatabaseLayer:
         return name, None
 
     def names(self):
-        return sorted(self.dbs)
+        # listing is a read path too: a manifest entry whose stored path no
+        # longer passes the policy is not shown as if it were usable
+        return sorted(n for n, db in self.dbs.items()
+                      if self._check(db["path"])[0])
 
     def describe(self, name):
         db = self.dbs[name]
@@ -430,14 +473,15 @@ class DatabaseLayer:
     def _candidates(self, low, measure_word, compare, share):
         candidates = []
         for dbname, db in self.dbs.items():
+            if not self._check(db["path"])[0]:
+                continue
             for tname, table in db["tables"].items():
                 dims = self._find_role(low, table, "dimension")
                 if share and not dims and not compare:
                     # "what share ... did Globex have" names a value, not the
                     # column: the dimension is the declared one holding it.
                     try:
-                        conn = sqlite3.connect(
-                            _ro_uri(db["path"]), uri=True)
+                        conn = self._connect(db["path"])
                         try:
                             for col, role in table["columns"].items():
                                 if role != "dimension":
@@ -458,8 +502,7 @@ class DatabaseLayer:
                     # actually contain both names.
                     names = {compare.group(1).strip(), compare.group(2).strip()}
                     try:
-                        conn = sqlite3.connect(
-                            _ro_uri(db["path"]), uri=True)
+                        conn = self._connect(db["path"])
                         try:
                             for col, role in table["columns"].items():
                                 if role != "dimension":
@@ -543,6 +586,8 @@ class DatabaseLayer:
         failures = []
         for dbname in sorted(self.dbs):
             db = self.dbs[dbname]
+            if not self._check(db["path"])[0]:
+                continue
             for tname in sorted(db["tables"]):
                 table = db["tables"][tname]
                 cols = {}
@@ -578,7 +623,7 @@ class DatabaseLayer:
                 if _want_role and _want_role not in group_cols:
                     failures.append("%s.%s has no %s column" % (dbname, tname, _want_role))
                     continue
-                conn = sqlite3.connect(_ro_uri(db["path"]), uri=True)
+                conn = self._connect(db["path"])
                 try:
                     want = ["%s AS _d" % _qident(datecol)]
                     keys = []
@@ -756,7 +801,7 @@ class DatabaseLayer:
         if where:
             where_sql = " WHERE " + " AND ".join(
                 w.replace("{c}", _qident(datecol)) for w in where)
-        conn = sqlite3.connect(_ro_uri(db["path"]), uri=True)
+        conn = self._connect(db["path"])
         try:
             if compare and compare.group(2):
                 return self._ask_compare(conn, dbname, tname, dim, measure, label, where_sql, params, compare, measure_word)
