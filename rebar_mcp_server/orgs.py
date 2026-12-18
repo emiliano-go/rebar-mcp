@@ -393,6 +393,55 @@ class OrgStore:
         except OrgError as exc:
             return exc.payload()
 
+    def directory(self, actor):
+        """Every workspace account this install knows, for a platform admin.
+
+        The dashboard's operator directory is a read over what already exists:
+        one row per ``users/<uid>`` workspace, plus anyone named only by a
+        membership file, with the profile the person filled in and the
+        organisations they belong to. It is an installation-wide view, so the
+        same platform-admin check that guards ``orgs?all=1`` guards it here;
+        a person's email is their own profile field and never another's guess.
+        """
+        if not is_platform_admin(actor):
+            return OrgError("forbidden",
+                            "only a platform admin may list every user"
+                            ).payload()
+        people = set()
+        try:
+            for name in os.listdir(os.path.join(self.root, "users")):
+                if valid_uid(name):
+                    people.add(name)
+        except OSError:
+            pass
+        memberships = {}
+        try:
+            org_names = sorted(os.listdir(self.orgs_root))
+        except OSError:
+            org_names = []
+        for org in org_names:
+            if not valid_org_id(org):
+                continue
+            for uid in self._read_members(org):
+                if valid_uid(uid):
+                    people.add(uid)
+                    memberships.setdefault(uid, []).append(org)
+        profiles = ProfileStore(self.root)
+        rows = []
+        for uid in sorted(people):
+            prof = profiles.get(uid)
+            rows.append({
+                "id": uid,
+                "name": (prof.get("display_name") if isinstance(prof, dict)
+                         else None) or uid,
+                "email": (prof.get("email") if isinstance(prof, dict)
+                          else None) or "",
+                "role": "admin" if is_platform_admin(uid) else "member",
+                "status": "active",
+                "orgs": sorted(memberships.get(uid, [])),
+            })
+        return {"ok": True, "users": rows, "count": len(rows)}
+
     # -- identity ------------------------------------------------------
     def create(self, name, owner, slug=None):
         owner = str(owner or "")

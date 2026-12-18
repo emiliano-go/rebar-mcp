@@ -612,7 +612,7 @@ _METHOD_ALLOW = frozenset({
     "org_secrets", "org_secret_set", "org_secret_delete",
     "org_audit", "org_activity", "org_quota", "org_consume_turn",
     "org_note_turn",
-    "org_scope", "org_report", "set_org",
+    "org_scope", "org_report", "set_org", "user_directory",
 })
 _ATTR_ALLOW = frozenset({
     "tools", "user", "data", "docs", "plan", "registry",

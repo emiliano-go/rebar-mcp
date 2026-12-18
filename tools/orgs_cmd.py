@@ -132,6 +132,10 @@ class OrgsMixin:
     def org_quota(self, org):
         return self._org_store().quota(org, self.user)
 
+    def user_directory(self):
+        """Every account on the install, as a platform admin sees it."""
+        return self._org_store().directory(self.user)
+
     def org_consume_turn(self, org):
         """Count one org-scoped turn against the organisation's quota."""
         return self._org_store().consume_turn(org, self.user)
