@@ -471,6 +471,7 @@ _METHOD_ALLOW = frozenset({
     "_mark_write", "_settings_load", "_settings_save", "_settings_path", "_learn_get",
     "_turn_scope", "_auto_web", "_mcp_host", "_mcp_host_delta", "_mcp_plan",
     "_authorize", "_host_execute", "_result_text",
+    "_label_settle", "_label_verdict", "_kind_verdict",
     "_docs_ingest", "_docs_data_files", "_docs_excluded", "_docs_forget",
     "_docs_manifest_path", "_docs_modules", "_docs_code_example",
 })
