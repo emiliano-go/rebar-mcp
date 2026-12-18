@@ -381,8 +381,11 @@ r = ask("Average sales?")
 gate("no source citation by default",
      "orders.xml" not in value(r) and not r.get("source"), value(r)[:100])
 r = ask("Average sales? cite the source")
+# the frame around a citation varies with the house voice; the file it
+# names and the count it reports are the fact and are asserted as such
 gate("source citation appears when asked",
-     "Source: orders.xml (8 order records)." in value(r), value(r)[-120:])
+     "orders.xml" in value(r) and "(8 order records)" in value(r),
+     value(r)[-120:])
 
 print("\n%s: %d" % ("CURRENCY-DONE" if not FAIL else "CURRENCY-FAIL", FAIL))
 sys.exit(1 if FAIL else 0)

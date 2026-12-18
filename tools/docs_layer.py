@@ -8,6 +8,27 @@ from core_py.shared import BUILTIN_SPECS, _ABSENT, _MODEL_DIR
 from tools.currency_cmd import (RATE_DATE, RATE_SOURCE, _find_currency,
                                 convert_amount, rate_text)
 
+try:
+    # the house voice lives in the rebar checkout this server imports from;
+    # the rotation is per user, seeded by the turn's own words
+    from core_py.voice import choose as _voice_choose
+except Exception:                                    # pragma: no cover
+    # a standalone tools package still answers: same determinism, no
+    # rotation against recent turns
+    def _voice_choose(lane, options, *context):
+        import hashlib
+        options = tuple(o for o in options if o)
+        if not options:
+            return ""
+        digest = hashlib.sha256(
+            "\x1f".join(str(c) for c in context).encode("utf-8")).digest()
+        return options[int.from_bytes(digest[:8], "big") % len(options)]
+
+
+def _phrase(lane, options, *context):
+    """One wording for this fact, in the house voice (docs lane)."""
+    return _voice_choose("docs." + lane, options, *context)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PARENT = os.path.dirname(_MODEL_DIR) if _MODEL_DIR else os.path.dirname(HERE)
 
@@ -897,7 +918,21 @@ _CITE_ASK_RE = re.compile(
 
 
 def _cite_line(name, total, noun):
-    return "Source: %s (%d %s)." % (name, total, noun)
+    # the source name, the record count and the noun are the fact and never
+    # vary; only the frame that introduces them does
+    return _phrase("cite",
+                   ("Source: %s (%d %s).",
+                    "From %s (%d %s).",
+                    "Read in %s (%d %s)."),
+                   name, total, noun) % (name, total, noun)
+
+
+def _units_text(units, total, noun, question=""):
+    return _phrase("units",
+                   ("{u:g} units across {n} {noun}.",
+                    "{n} {noun} hold {u:g} units in all.",
+                    "{u:g} units in the {n} {noun} on file."),
+                   question).format(u=units, n=total, noun=noun)
 
 
 def _block_text(block, name="", total=0, noun="", cite=False):
@@ -1063,7 +1098,11 @@ def _business_block(name, record_tag, rows, fields, question):
                 hits.append((ident, row))
         if hits:
             ident, row = hits[0]
-            line = "Record %s%s:\n%s" % (
+            line = _phrase("one-record",
+                           ("Record %s%s:\n%s",
+                            "The %s row%s:\n%s",
+                            "Here is %s%s:\n%s"),
+                           ident, oid, len(hits)) % (
                 ident, "" if len(hits) == 1
                 else " (first of %d with that id)" % len(hits),
                 _record_line(row, fields))
@@ -1127,7 +1166,11 @@ def _business_block(name, record_tag, rows, fields, question):
                      "numeric": (1,)}
             return show(block)
         if re.search(r"\b(?:orders?|records?|rows?|entries)\b", qn):
-            text = "This data holds %d %s." % (total, noun)
+            text = _phrase("holds",
+                           ("This data holds %d %s.",
+                            "%d %s are on file here.",
+                            "The file carries %d %s."),
+                           q) % (total, noun)
             if cite:
                 text += "\n\n" + _cite_line(name, total, noun)
             return text
@@ -1137,7 +1180,7 @@ def _business_block(name, record_tag, rows, fields, question):
             and re.search(r"\b(?:sold|total|sum|how many|count)\b", qn):
         values = [_number(row.get(qty)) for row in rows]
         values = [v for v in values if v is not None]
-        text = "%g units across %d %s." % (sum(values), total, noun)
+        text = _units_text(sum(values), total, noun, q)
         if cite:
             text += "\n\n" + _cite_line(name, total, noun)
         return text

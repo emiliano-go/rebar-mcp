@@ -544,6 +544,17 @@ class RoutinesMixin:
             if not fn:
                 continue
             v = fn(target)
+            if v is None and ftype == "person" \
+                    and getattr(self, "_assign_target", False):
+                # "assign the login issue to Pablo": the target is already
+                # the person, with no "with" anchor for the extractor
+                v = self._snap_person(target.strip())
+            if v is None and ftype == "place":
+                # a place extractor wants its preposition ("in Berlin"), but
+                # an edit target is already the value: "move Ana to Berlin"
+                # named the city and nothing else. Adding the frame here
+                # keeps create extraction unchanged.
+                v = fn("in " + target)
             if v is not None:
                 changes = {f: v}
                 # "to Monday at 9am" names a day AND a clock; taking only the
