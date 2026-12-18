@@ -2618,6 +2618,13 @@ class LearnCmdMixin:
                 return [left, right]
             return self._decoder_split(left, right, text)
         if right_tool == want:
+            # genuinely different intents compose into a PLAN downstream,
+            # whose steps carry confirm/binding semantics; splitting here
+            # would execute the half after a gate before the person decided.
+            # The whole routing to the right half's tool is exactly when
+            # that used to happen, so the plan gets the sentence first.
+            if self._plan_split_and(text):
+                return [text]
             # same tool: only a half starting with a verb this tool's own
             # phrasing declares (or one that inherited the first half's
             # verb, above) is a second request - "add milk and eggs ..."

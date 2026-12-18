@@ -5,8 +5,8 @@ This repository owns the capability layer of REBAR:
 - `tools/` — the tool implementations the model routes to: records
   (`crud`, `db_tool`, `routines`, `jobs`), documents and exports
   (`docs_layer`, `export_files`), databases and research (`db_cmd`,
-  `research_cmd`, `multisource`), currency, plans, goals, learning and the
-  wordbanks.
+  `research_cmd`, `multisource`), calculator (`calculator_cmd`), notes
+  (`py_notes`), currency, plans, goals, learning and the wordbanks.
 - `tools_registry.json` — the declaration of every tool: name, description,
   routing keywords, actions, typed fields, archive and phrasing. The engine
   validates it at load and refuses a malformed entry rather than failing at
@@ -66,6 +66,10 @@ started by hand for a normal REBAR turn.
 ```bash
 python3 tests/test_tools_only.py       # declaration contract
 python3 tests/test_all_tools.py        # every record tool through the engine
+python3 tests/test_calculator.py       # arithmetic computed, never retrieved
+python3 tests/test_currency.py         # conversion and table ordering
+python3 tests/test_docs_showcase.py    # concept questions over the archive
+python3 tests/test_export.py           # export content, format and source
 python3 tests/test_mcp_roundtrip.py    # client -> MCP -> engine, all capabilities
 python3 tests/test_policy_wire.py      # a policy crosses as data and is enforced
 python3 tests/test_hooks_env.py        # REBAR_HOOKS installs in the server
@@ -74,7 +78,30 @@ python3 tests/test_multisource_seams.py # scan seams the wire cannot carry
 python3 tests/test_command_definition.py
 python3 tests/test_organ_python_perf.py
 python3 tests/bench_mcp_overhead.py    # 20-prompt parity + interleaved latency
+python3 tests/test_mcp_security.py     # security regressions for the MCP surface
+python3 tests/test_showcase_fixture.py # the showcase baseline, and safe re-seeding
 ```
+
+The suites are scripts: run them with `python3 tests/<name>.py`. Several
+decide at import time, so a pytest collector does not run them as test
+functions. The rebar `.venv` does not install pytest today; when a pytest
+runner is needed, use the system `python3` or the accroresolv venv
+(`../accroresolv/.venv/bin/python -m pytest`).
+
+## Known limits
+
+- Structured data is the supported path. A business question over a CSV,
+  XML, JSON, delimited text table or Markdown table is arithmetic over
+  parsed records. Free prose with embedded numbers stays extractive: the
+  number is read from the sentence, not reasoned about, because real
+  natural-language understanding is out of scope. Treat a prose-derived
+  figure as a quotation, not a computed total.
+- A slash date such as `01/11/2026` is ambiguous between day-first and
+  month-first. It keeps its readable label and is not placed into a month
+  or quarter, rather than being guessed into the wrong one.
+- Days overdue counts from an explicit "as of" date when the question
+  gives one; otherwise it counts from today, and the answer says which
+  day it used.
 
 ## Showcase fixture
 
@@ -92,3 +119,6 @@ the backup cannot be written. Records live in `rebar.db` (SQLite), so seeding
 writes the store and never the legacy `*.json` mirrors beside it.
 Set `REBAR_HOME` to the rebar checkout (or place it beside this one) when
 running them; the rules layer and the MCP proxy live there.
+
+`test_docs_showcase.py` needs `pytest` installed; it skips when the showcase
+folder, the rebar checkout or the organ binary is missing.
