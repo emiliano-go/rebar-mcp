@@ -4,9 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rebar-tools"
-version = "2.0.0"
-description = "REBAR tool declarations (registry + MCP manifest). The engine lives in the main rebar repository."
-requires-python = ">=3.9"
+version = "3.0.0"
+description = "REBAR tool implementations, registry and MCP server. The rules layer (core_py) lives in the rebar repository."
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+rebar-tools = "rebar_mcp_server.server:main"
+
+[project.optional-dependencies]
+# core_py is not a distributable package: install it by putting the rebar
+# checkout on PYTHONPATH (the rebar MCP client does this automatically), or
+# point REBAR_HOME at one.
+dev = []
 
 [tool.setuptools]
-packages = []
+packages = ["tools", "rebar_mcp_server"]
+
+[tool.setuptools.data-files]
+"share/rebar-tools" = ["tools_registry.json"]

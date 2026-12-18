@@ -19,7 +19,8 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REGISTRY = os.path.join(HERE, "tools_registry.json")
+REPO = os.path.dirname(HERE)
+REGISTRY = os.path.join(REPO, "tools_registry.json")
 
 _TYPE_SCHEMA = {
     "date": {"type": "string", "description": "a day, YYYY-MM-DD"},

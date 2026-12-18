@@ -4,3 +4,7 @@ rebartools/tool_data/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+build/
+*.egg-info/
+__pycache__/

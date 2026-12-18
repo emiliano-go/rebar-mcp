@@ -133,7 +133,8 @@
    "fields": {
     "item": "keyword",
     "amount": "money",
-    "date": "date"
+    "date": "date",
+    "currency": "value@currency"
    },
    "hard_fields": [],
    "nouns": {
@@ -206,7 +207,8 @@
     "apples",
     "butter",
     "detergent",
-    "bought"
+    "bought",
+    "from the store"
    ],
    "archive": "shopping.json",
    "actions": [
@@ -219,7 +221,8 @@
    "fields": {
     "item": "keyword",
     "qty": "number",
-    "bought": "boolean"
+    "bought": "boolean",
+    "unit": "value@unit"
    },
    "hard_fields": [
     "bought"
@@ -453,7 +456,8 @@
     "title": "keyword",
     "amount": "money",
     "due": "date",
-    "done": "boolean"
+    "done": "boolean",
+    "currency": "value@currency"
    },
    "hard_fields": [],
    "nouns": {
@@ -600,7 +604,8 @@
    "fields": {
     "item": "keyword",
     "qty": "number",
-    "location": "place"
+    "location": "place",
+    "unit": "value@unit"
    },
    "hard_fields": [
     "location"
@@ -838,7 +843,8 @@
    "fields": {
     "title": "keyword",
     "amount": "money",
-    "renewal": "date"
+    "renewal": "date",
+    "currency": "value@currency"
    },
    "hard_fields": [],
    "nouns": {
@@ -2027,13 +2033,13 @@
   }
  },
  "smalltalk": {
-  "hi": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-  "hello": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-  "hey": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-  "good morning": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-  "good afternoon": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-  "good evening": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
-  "yo": "Hello. I am the local recall engine - I search your archives, answer questions with exact sources, and run actions on your records. What should I find?",
+  "hi": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
+  "hello": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
+  "hey": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
+  "good morning": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
+  "good afternoon": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
+  "good evening": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
+  "yo": "Hi, I'm {name}. I search your archives, answer questions with exact sources, and run actions on your records. What can I find for you?",
   "how are you": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
   "how are you doing": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",
   "how is it going": "All systems nominal: retrieval, archives and tool actions are online. Point me at something to find.",

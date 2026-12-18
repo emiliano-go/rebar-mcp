@@ -1,28 +1,49 @@
-# rebar-mcp — the tools
+# rebar-mcp — the tools and their MCP server
 
-This repository holds **only the tools** REBAR plugs into its engine:
+This repository owns the capability layer of REBAR:
 
-- `rebartools/tools_registry.json` — the declaration of every tool: name,
-  description, routing keywords, actions, typed fields, archive, and the
-  capability it declares. This file is the contract; the engine validates
-  it at load and refuses a malformed entry rather than failing at runtime.
-- `rebartools/tool_data/` — the bundled archives the tools seed from
-  (runtime state overrides this with `REBAR_TOOL_DATA`).
-- `rebartools/tools.py` — `load_registry()` and `mcp_tools()`: the MCP
-  manifest generated from the registry, one MCP tool per entry with the
-  declared actions as the `action` enum and the declared fields as typed
-  properties. Fully MCP-compatible by construction, checkable without
-  running anything.
+- `tools/` — the tool implementations the model routes to: records
+  (`crud`, `db_tool`, `routines`, `jobs`), documents and exports
+  (`docs_layer`, `export_files`), databases and research (`db_cmd`,
+  `research_cmd`, `multisource`), currency, plans, goals, learning and the
+  wordbanks.
+- `tools_registry.json` — the declaration of every tool: name, description,
+  routing keywords, actions, typed fields, archive and phrasing. The engine
+  validates it at load and refuses a malformed entry rather than failing at
+  runtime.
+- `tool_data/` — the archives the tools seed from (runtime state overrides
+  this with `REBAR_TOOL_DATA`).
+- `rebar_mcp_server/` — the engine composition (`engine.py`, `ToolCtl`) and
+  the MCP server (`server.py`) that speaks JSON-RPC 2.0 over stdio. It exposes
+  `rebar_handle` (one full turn), the per-record tools, and
+  `rebar_engine_call`/`rebar_engine_attr` for clients that used to hold the
+  engine in-process.
+- `rebar_mcp_server/declarations.py` — `load_registry()` and `mcp_tools()`:
+  the MCP manifest generated from the registry.
 
-## Where the engine lives
+## Where the rules live
 
-The tool engine and the MCP server moved back to the main repository
-(`rebar/tool_system/rebartools/`): validation, routing, extraction,
-archives, the database/research surfaces, and the stdio MCP server. The
-engine resolves this registry through `paths.py`'s fallback chain
-(package-local copy first, then this sibling checkout), so a tools-only
-checkout is enough for the engine to run against.
+`core_py/` (the shared vocabulary, routing rules and turn rules) stays in the
+main rebar repository. This server imports it as a dependency: put the rebar
+checkout on `PYTHONPATH` (the rebar MCP client does this automatically) or set
+`REBAR_HOME`.
 
-Engine suites live beside the engine in `rebar/tool_system/`; this repo's
-own test (`tests/test_tools_only.py`) covers only the declaration contract
-above.
+## Install and run
+
+```bash
+pip install -e .                      # provides `tools` + the rebar-tools entry point
+export PYTHONPATH=/path/to/rebar:$PYTHONPATH
+rebar-tools --list                    # the MCP tool list
+rebar-tools                           # MCP over stdio
+```
+
+The rebar checkout launches the same server itself; nothing here needs to be
+started by hand for a normal REBAR turn.
+
+## Tests
+
+```bash
+python3 tests/test_tools_only.py       # declaration contract
+python3 tests/test_all_tools.py        # every record tool through the engine
+python3 tests/test_mcp_roundtrip.py    # client -> MCP -> engine, all capabilities
+```

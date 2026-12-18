@@ -1,0 +1,398 @@
+"""The REBAR tools as an MCP server: the engine and the record tools over stdio.
+
+The tool implementations, their registry and the archives they seed now live
+in this repository (rebar-mcp). The model-facing turn engine is composed here
+too, because a tool call is a turn: `rebar_handle` is one full turn
+(`ToolCtl.handle`), and `rebar_engine_call` reaches the rest of the engine's
+surface for clients that used to hold it in-process.
+
+The rules layer (`core_py`) stays in the rebar repository and is imported as
+a dependency, so this process needs rebar on PYTHONPATH (the rebar MCP client
+sets that automatically; standalone use reads REBAR_HOME).
+
+Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
+
+    python -m rebar_mcp_server.server            # MCP over stdio
+    python -m rebar_mcp_server.server --list     # the tool list, for inspection
+    python -m rebar_mcp_server.server --selftest # one record round trip
+"""
+import argparse
+import json
+import os
+import sys
+import uuid
+
+from . import paths as _paths
+
+# The server owns the shipped contract: point the rules layer at its registry
+# and archives before anything imports core_py.shared (which reads them once).
+os.environ.setdefault("REBAR_REGISTRY_FILE", _paths.registry_path())
+os.environ.setdefault("REBAR_TOOL_DATA", _paths.data_root())
+
+PROTOCOL = "2025-06-18"
+SERVER_NAME = "rebar-tools"
+SERVER_VERSION = "3.0.0"
+
+_SESSIONS = {}
+_ORDER = []
+_MAX_SESSIONS = 256
+
+
+def _registry():
+    with open(_paths.registry_path(), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+class _RegistryView:
+    """What records.mcp_tools needs: the tools declared by a registry."""
+
+    def __init__(self, registry):
+        self.tools = {t["name"]: t for t in registry["tools"]}
+
+
+def _controller(cfg):
+    from . import engine
+    from core_py import shared as _shared
+    reg_file = cfg.get("registry_file")
+    if reg_file:
+        # the caller redirected the registry (tests, benches, an isolated
+        # deployment); align this process before constructing the engine
+        _shared.REG = reg_file
+    return engine.ToolCtl(
+        user=cfg.get("user") or "default",
+        data=cfg.get("data"),
+        registry=cfg.get("registry"),
+        policy=cfg.get("policy"),
+        hooks=(),
+    )
+
+
+def _open(cfg):
+    ctl = _controller(cfg or {})
+    sid = uuid.uuid4().hex
+    _SESSIONS[sid] = ctl
+    _ORDER.append(sid)
+    while len(_ORDER) > _MAX_SESSIONS:
+        old = _ORDER.pop(0)
+        _SESSIONS.pop(old, None)
+    return sid
+
+
+_DEFAULT = {}
+
+
+def _session(sid):
+    if sid is None:
+        if "ctl" not in _DEFAULT:
+            _DEFAULT["ctl"] = _controller({})
+        return _DEFAULT["ctl"]
+    ctl = _SESSIONS.get(sid)
+    if ctl is None:
+        raise KeyError("unknown session %r (it was closed or evicted)" % sid)
+    return ctl
+
+
+def _jsonable(value):
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return repr(value)
+
+
+def _result(value):
+    return json.loads(json.dumps(value, default=str))
+
+
+# --- the engine surface -----------------------------------------------------
+
+def tool_handle(args):
+    ctl = _session(args.get("session"))
+    files = args.get("files")
+    kw = {}
+    if files is not None:
+        kw["files"] = [(f[0], f[1]) if isinstance(f, (list, tuple)) else f
+                       for f in files]
+    return _result(ctl.handle(args.get("text") or "", **kw))
+
+
+def tool_open(args):
+    return {"session": _open(args)}
+
+
+def tool_close(args):
+    sid = args.get("session")
+    _SESSIONS.pop(sid, None)
+    if sid in _ORDER:
+        _ORDER.remove(sid)
+    return {"closed": sid}
+
+
+def tool_call(args):
+    ctl = _session(args.get("session"))
+    method = args.get("method")
+    if not isinstance(method, str) or not method or method.startswith("__"):
+        raise ValueError("method must be a plain name")
+    fn = getattr(ctl, method)
+    out = fn(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
+    return _result(out)
+
+
+def tool_attr(args):
+    ctl = _session(args.get("session"))
+    name = args.get("name")
+    if not isinstance(name, str) or not name or name.startswith("__"):
+        raise ValueError("name must be a plain attribute")
+    value = getattr(ctl, name)
+    if callable(value):
+        return {"kind": "method"}
+    return {"kind": "value", "value": _result(value)}
+
+
+def tool_class(args):
+    ctl = _session(args.get("session"))
+    name = args.get("name")
+    if not isinstance(name, str) or not name or name.startswith("__"):
+        raise ValueError("name must be a plain class attribute")
+    value = getattr(type(ctl), name)
+    if callable(value):
+        value = value(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
+    return _result(value)
+
+
+def tool_list_tools(args):
+    ctl = _session(args.get("session"))
+    return {"tools": _result(getattr(ctl, "tools", {}))}
+
+
+def _args(raw):
+    return tuple(raw or [])
+
+
+def _kwargs(raw):
+    return dict(raw or {})
+
+
+_ENGINE_TOOLS = [
+    {
+        "name": "rebar_handle",
+        "description": (
+            "Send one conversational turn to the REBAR engine: small talk, "
+            "record actions (meetings, expenses, shopping, contacts, facts, "
+            "documents, databases...), fact teaching, queries, and honest "
+            "abstentions. Destructive actions return pending_confirm - a "
+            "second call with the bare text 'confirm' executes. Returns the "
+            "engine response as JSON."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "the user's message"},
+                "session": {"type": "string", "description": "an open session"},
+                "files": {"type": "array", "items": {"type": "array",
+                                                     "items": {"type": "string"}},
+                           "description": "[[name, path], ...] uploaded files"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "rebar_open_session",
+        "description": ("Open an engine session (user workspace, data root and "
+                        "optional registry/policy). Sessions keep engine state "
+                        "across calls; close one with rebar_close_session."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user": {"type": "string"},
+                "data": {"type": "string",
+                         "description": "data root (defaults to tool_data/)"},
+                "registry": {"type": "object",
+                             "description": "an injected registry document"},
+                "registry_file": {"type": "string",
+                                  "description": "path to a registry file"},
+                "policy": {"type": "object"},
+            },
+        },
+    },
+    {
+        "name": "rebar_close_session",
+        "description": "Close an engine session opened with rebar_open_session.",
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"}}, "required": ["session"]},
+    },
+    {
+        "name": "rebar_engine_call",
+        "description": ("Call one method on the engine (route, do_create, "
+                        "do_query, ...). The method name and its JSON arguments "
+                        "are given explicitly; the result is returned as JSON."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "method": {"type": "string"},
+                "args": {"type": "array"},
+                "kwargs": {"type": "object"},
+            },
+            "required": ["method"],
+        },
+    },
+    {
+        "name": "rebar_engine_attr",
+        "description": ("Read one engine attribute (tools, data, user, "
+                        "registry...). Answers {kind: value, value} or "
+                        "{kind: method} for a callable."),
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"},
+            "name": {"type": "string"}}, "required": ["name"]},
+    },
+    {
+        "name": "rebar_engine_class",
+        "description": "Read or call one class-level engine attribute.",
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"},
+            "name": {"type": "string"},
+            "args": {"type": "array"},
+            "kwargs": {"type": "object"}}, "required": ["name"]},
+    },
+    {
+        "name": "rebar_list_tools",
+        "description": "The registered record tools with keywords and nouns.",
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"}}},
+    },
+]
+
+_ENGINE_DISPATCH = {
+    "rebar_handle": tool_handle,
+    "rebar_open_session": tool_open,
+    "rebar_close_session": tool_close,
+    "rebar_engine_call": tool_call,
+    "rebar_engine_attr": tool_attr,
+    "rebar_engine_class": tool_class,
+    "rebar_list_tools": tool_list_tools,
+}
+
+
+def mcp_tools(registry=None):
+    reg = registry if registry is not None else _registry()
+    return _ENGINE_TOOLS + _records().mcp_tools(_RegistryView(reg))
+
+
+def _records():
+    from . import records
+    return records
+
+
+# --- protocol ---------------------------------------------------------------
+
+def dispatch(req, default_registry=None):
+    """One JSON-RPC request in, one response out (None for a notification)."""
+    method = req.get("method")
+    rid = req.get("id")
+    params = req.get("params") or {}
+
+    def ok(result):
+        return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+    def err(code, msg):
+        return {"jsonrpc": "2.0", "id": rid,
+                "error": {"code": code, "message": msg}}
+
+    if method == "initialize":
+        return ok({"protocolVersion": PROTOCOL,
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": SERVER_NAME,
+                                  "version": SERVER_VERSION}})
+    if method in ("notifications/initialized", "initialized"):
+        return None
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": mcp_tools()})
+    if method == "resources/list":
+        return ok({"resources": []})
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if not isinstance(args, dict):
+            return err(-32602, "arguments must be an object")
+        try:
+            if name in _ENGINE_DISPATCH:
+                return ok({"content": [{"type": "text",
+                                        "text": json.dumps(
+                                            _ENGINE_DISPATCH[name](args),
+                                            ensure_ascii=False)}],
+                           "isError": False})
+            ctl = _session(args.get("session"))
+            return ok(_records().call(ctl, name, args))
+        except Exception as exc:  # noqa: BLE001 - the wire never carries a traceback
+            return ok({"content": [{"type": "text", "text": str(exc)}],
+                       "isError": True})
+    return err(-32601, "unknown method %r" % method)
+
+
+def serve(stdin=None, stdout=None):
+    src = stdin or sys.stdin
+    dst = stdout or sys.stdout
+    for line in src:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            dst.write(json.dumps({"jsonrpc": "2.0", "id": None,
+                                  "error": {"code": -32700,
+                                            "message": "parse error"}}) + "\n")
+            dst.flush()
+            continue
+        res = dispatch(req)
+        if res is not None:
+            dst.write(json.dumps(res, ensure_ascii=False) + "\n")
+            dst.flush()
+
+
+def _selftest():
+    fails = 0
+    for name, args in (("expenses", {"action": "create", "item": "coffee",
+                                     "amount": 3.5}),
+                       ("expenses", {"action": "query"}),
+                       ("shopping", {"action": "create", "item": "milk"}),
+                       ("facts", {"action": "create", "title": "wifi",
+                                  "value": "net5"})):
+        got = _records().call(_session(None), name, args)
+        body = got["content"][0]["text"]
+        flag = "ok " if not got["isError"] else "ERR"
+        if got["isError"]:
+            fails += 1
+        print("%s %-9s %-28s %s" % (flag, name, json.dumps(args), body[:90]))
+    turn = tool_handle({"text": "what is on my shopping list"})
+    print("ok  turn      handle                         %s"
+          % json.dumps(turn)[:90])
+    print("\n%d failure(s)" % fails)
+    return 1 if fails else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="the rebar tools over MCP")
+    ap.add_argument("--list", action="store_true",
+                    help="print the MCP tool list and exit")
+    ap.add_argument("--selftest", action="store_true",
+                    help="round-trip a few records and one turn")
+    ns = ap.parse_args(argv)
+    if ns.list:
+        print(json.dumps({"tools": mcp_tools()}, indent=2))
+        return 0
+    if ns.selftest:
+        return _selftest()
+    # stdout is the wire: anything the engine prints goes to stderr instead
+    proto = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    serve(stdout=proto)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
