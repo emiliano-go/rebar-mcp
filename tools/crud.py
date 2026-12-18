@@ -408,7 +408,12 @@ class CrudMixin:
             return text
         if not _verb_hit(text.lower(), EDIT_VERBS + DELETE_VERBS):
             return text
-        return self.ANAPHOR_RE.sub(rec["label"], text, count=1)
+        rewritten = self.ANAPHOR_RE.sub(rec["label"], text, count=1)
+        if rewritten != text:
+            # the label alone cannot identify the record (titles repeat), so
+            # the subject itself is carried for extraction's tie-break
+            self._anaphor_record = rec
+        return rewritten
 
     def _quoted_absent(self, text, rec):
         """The value a destructive sentence asserts that the record lacks.
