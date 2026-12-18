@@ -45,12 +45,43 @@ class PlanMixin:
     def _plan_path(self):
         return os.path.join(self.data, "plan.json")
 
+    _PLAN_STATUS = ("pending", "done", "skipped", "repair", "confirm")
+
+    def _plan_valid(self, got):
+        """True when a stored plan has the shape the executor iterates.
+
+        plan.json is a file in the workspace, so it can be truncated, edited
+        or written by an older version. The executor assumes a list of step
+        objects; handing it anything else raised on every following turn.
+        """
+        if not isinstance(got, dict):
+            return False
+        steps = got.get("steps")
+        if not isinstance(steps, list):
+            return False
+        for step in steps:
+            if not isinstance(step, dict):
+                return False
+            if not isinstance(step.get("text"), str) or not step["text"].strip():
+                return False
+            if step.get("status") not in self._PLAN_STATUS:
+                return False
+            if "if_idx" in step and not isinstance(step["if_idx"], int):
+                return False
+        bindings = got.get("bindings")
+        if bindings is not None:
+            if not isinstance(bindings, dict):
+                return False
+            if any(not isinstance(v, str) for v in bindings.values()):
+                return False
+        return True
+
     def _plan_read(self):
         try:
             if os.path.exists(self._plan_path()):
                 with open(self._plan_path()) as fh:
                     got = json.load(fh)
-                return got if isinstance(got, dict) else None
+                return got if self._plan_valid(got) else None
         except Exception:
             pass
         return None
@@ -175,9 +206,23 @@ class PlanMixin:
         return ["%d. %s - %s" % (i + 1, s["text"], self._plan_word(s))
                 for i, s in enumerate(self.plan["steps"])]
 
+    def _plan_refresh(self):
+        """Take the plan another session may have advanced in the meantime.
+
+        A plan is stored per owner, but each session holds its own copy: the
+        session that confirms a pending step writes the plan and continues it,
+        and a second session would otherwise replay the step it already did
+        from a stale copy. Reading before deciding the turn makes the file the
+        shared state it already is for `pending.json`."""
+        fresh = self._plan_read()
+        if fresh != self.plan:
+            self.plan = fresh
+            self._plan_base = copy.deepcopy(fresh)
+
     def _plan_turn(self, text, low):
         """Plan-layer entry point inside _handle. Returns a response dict
         when the plan model owns this turn, None to fall through."""
+        self._plan_refresh()
         p = self.plan
         if p is not None:
             # a step left in 'confirm' with no pending gate means the
@@ -349,6 +394,13 @@ class PlanMixin:
             if (merged and sep_before in (".", "?", "!")
                     and not _verb_hit(clause.lower(), verbs)):
                 merged[-1] = merged[-1] + sep_before + " " + clause
+            elif (merged and sep_before
+                  and sep_before.strip().lower() == "after that"
+                  and not _verb_hit(clause.lower(), verbs)):
+                # 'three days after that at 16:00' is one clause with a
+                # reference in it, not a boundary: splitting there cut the
+                # time off the step and the whole plan was rejected.
+                merged[-1] = merged[-1] + " after that " + clause
             else:
                 merged.append(clause)
         if len(merged) < 2:
@@ -448,7 +500,8 @@ class PlanMixin:
                                 "record answers it. Say '%s' to run it "
                                 "anyway, or restate the condition."
                                 % (cond, action)}
-        verdict, why = self._cond_verdict(cond, records[0])
+        verdict, why = (self._cond_verdict(cond, records[0]) if records
+                        else (False, "nothing on record"))
         if verdict is None:
             return {"status": "abstain", "reason": "condition_unknown",
                     "tool": "plan",
@@ -555,21 +608,30 @@ class PlanMixin:
         recs = r.get("records")
         if not recs and isinstance(r.get("record"), dict):
             recs = [r["record"]]
-        for rec in (recs or []):
-            if not isinstance(rec, dict):
-                continue
-            for f in ("date", "due", "renewal", "applied", "birthday"):
-                v = rec.get(f)
-                if isinstance(v, str) and RE_ISO.search(v):
-                    b.setdefault("date", RE_ISO.search(v).group(1))
-                    break
-            if isinstance(rec.get("time"), str) and rec["time"]:
-                b.setdefault("time", rec["time"])
-            v = rec.get("value")
-            if isinstance(v, str) and v and "value" not in b:
-                b["value"] = v
+        # The binding is what the LATEST step produced, not the first one ever
+        # seen: a plan that books a meeting, then another one, then asks for
+        # "three days after that" means the second date. setdefault kept the
+        # oldest value for the rest of the plan.
+        rec = recs[0] if recs and isinstance(recs[0], dict) else {}
+        for f in ("date", "due", "renewal", "applied", "birthday"):
+            v = rec.get(f)
+            if isinstance(v, str) and RE_ISO.search(v):
+                b["date"] = RE_ISO.search(v).group(1)
+                break
+        if isinstance(rec.get("time"), str) and rec["time"]:
+            b["time"] = rec["time"]
+        v = rec.get("value")
+        if isinstance(v, str) and v:
+            b["value"] = v
+        else:
+            # a record with no value field is still referable by its name:
+            # 'add a contact for Ann, then add a note for her' has no date and
+            # no value to substitute unless the created row's label is bound.
+            label = rec.get("title") or rec.get("item") or rec.get("who")
+            if isinstance(label, str) and label:
+                b["value"] = label
         if isinstance(r.get("value"), str) and r["value"]:
-            b.setdefault("value", r["value"])
+            b["value"] = r["value"]
 
     def _plan_repair_question(self, text, r):
         reason = r.get("reason")
@@ -631,7 +693,8 @@ class PlanMixin:
                             "plan": self._plan_summary()}
                 verdict, why = None, "nothing on record answers it"
                 if records is not None:
-                    verdict, why = self._cond_verdict(cond, records[0])
+                    verdict, why = (self._cond_verdict(cond, records[0])
+                                    if records else (False, "nothing on record"))
                 if verdict is None:
                     s["status"] = "repair"
                     self._plan_save()
@@ -702,6 +765,9 @@ class PlanMixin:
     def _plan_after_write(self, r, p):
         """The confirm gate executed a write that belonged to a plan step:
         mark the step done and continue the plan."""
+        # this path runs inside the pending gate, before the plan layer's own
+        # turn, so the shared plan is read here as well
+        self._plan_refresh()
         i = p.get("plan_step")
         if i is None or self.plan is None or i >= len(self.plan["steps"]):
             return r

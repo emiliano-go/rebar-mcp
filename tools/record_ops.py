@@ -87,7 +87,12 @@ def _ops(args):
     if not isinstance(ops, dict):
         raise ValueError("ops must be an object, got %s"
                          % type(ops).__name__)
-    return ops or None
+    # An explicit empty object is still a structured request: it means "this
+    # tool's rows, no selector". Returning None here fell back to the sentence
+    # path, so a caller who asked for data got prose - and for a tool whose
+    # name is also an engine command (jobs) the prose was a different
+    # subsystem's answer entirely.
+    return ops
 
 
 def _workspace_path(ctl, path, what):
@@ -413,7 +418,15 @@ def _bulk(ctl, spec, ops, action):
             "that selector matches %d records; a bulk %s is capped at %d. "
             "Narrow it with more filter fields" % (len(rows), action, MAX_BULK))
     if action == "edit":
-        changes = _clean_changes(spec, ops.get("changes"))
+        # A tag change is a change: a bulk edit that only adds or removes tags
+        # needs no `changes` object, and demanding one made the call
+        # impossible to express.
+        changes = _clean_changes(spec, ops.get("changes")) \
+            if ops.get("changes") else {}
+        if not changes and not (_as_list(ops.get("tags_add"))
+                                or _as_list(ops.get("tags_remove"))):
+            raise ValueError(
+                "a bulk edit needs ops.changes or ops.tags_add/tags_remove")
     else:
         changes = None
     keyed = [[str(r.get("id")), repr(ctl._content_key(r))] for r in rows]

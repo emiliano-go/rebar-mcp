@@ -134,7 +134,12 @@ class CrudMixin:
                   "uses"}
         parts = []
         for k, v in (rec or {}).items():
-            if k in ignore or str(k).startswith("_") or v in (None, "", [], {}):
+            # A relation's stored id is derived from the name beside it, so
+            # it says nothing new about what the record IS - and it is absent
+            # on the first copy (the person did not exist yet) and present on
+            # the second, which made an exact duplicate look different.
+            if k in ignore or str(k).endswith("_id") \
+                    or str(k).startswith("_") or v in (None, "", [], {}):
                 continue
             if isinstance(v, bool):
                 norm = ("bool", v)

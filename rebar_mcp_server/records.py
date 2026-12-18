@@ -119,16 +119,17 @@ def _sentence(spec, action, args):
         return args["text"].strip()
     if action == "query":
         return "what is in my %s" % spec["name"].replace("_", " ")
-    if action not in ("create", "edit"):
-        # The shapes above are sentences for a new record. A delete is a
-        # different sentence and no tool declares one yet, so this refuses.
+    if action != "create":
+        # The shapes above are sentences for a new record. Edit and delete are
+        # different sentences and no tool declares one yet, so this refuses.
         # Rendering the create shape here would carry out the wrong action on
-        # a caller who asked to remove something, which is worse than a
-        # refusal however loudly it is worded.
+        # a caller who asked to change or remove something, which is worse
+        # than a refusal however loudly it is worded. The structured `ops`
+        # path is the supported way to change a set of rows.
         raise ValueError("no declared phrase expresses a %s of %s, and the "
-                         "create shape would do the wrong thing. Say it in "
-                         "words with `text`, as you would say it to a person"
-                         % (action, spec["name"]))
+                         "create shape would do the wrong thing. Use the "
+                         "structured `ops` (filter/ids + changes) or say it "
+                         "in words with `text`" % (action, spec["name"]))
     name = spec["name"]
     # The sentence belongs to the tool that accepts it: a registry entry may
     # declare one, a generated entry is rendered from its own fields, and the
