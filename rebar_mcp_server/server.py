@@ -483,7 +483,7 @@ _METHOD_ALLOW = frozenset({
     "_label_settle", "_label_verdict", "_kind_verdict",
     "_docs_ingest", "_docs_data_files", "_docs_excluded", "_docs_forget",
     "_docs_manifest_path", "_docs_modules", "_docs_code_example",
-    "_database_command",
+    "_database_command", "_slot_fill",
 })
 _ATTR_ALLOW = frozenset({
     "tools", "user", "data", "docs", "plan", "registry",
