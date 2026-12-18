@@ -2785,7 +2785,9 @@ class DocsMixin:
         out = []
         for n in os.listdir(d):
             p = os.path.join(d, n)
-            if os.path.isfile(p):
+            # a link in the inbox is not a received file: saving or reading it
+            # would act on whatever it points at, outside the documents tree
+            if os.path.isfile(p) and not os.path.islink(p):
                 out.append((n, p))
         out.sort(key=lambda np: os.path.getmtime(np[1]))
         return out
@@ -2843,7 +2845,7 @@ class DocsMixin:
             # the inbox copy failed - the staged path is still readable
             name, path = sources[-1]
             path = dict(self._docs_inbox_files()).get(name) or path
-            if not os.path.isfile(path):
+            if os.path.islink(path) or not os.path.isfile(path):
                 return {"status": "abstain", "reason": "no_tool",
                         "tool": "docs", "action": "query",
                         "file_read": True,
@@ -2998,8 +3000,8 @@ class DocsMixin:
         one of each is connected - with several, guessing would export
         somebody else's table.
         """
-        dbs = getattr(self, "databases", None)
-        dbs = dbs.dbs if dbs is not None else {}
+        layer = getattr(self, "databases", None)
+        dbs = layer.dbs if layer is not None else {}
         if not dbs:
             return None
         low = (text or "").lower()
@@ -3016,7 +3018,7 @@ class DocsMixin:
             return None
         import sqlite3
         from tools import db_tool
-        conn = sqlite3.connect(db_tool._ro_uri(dbs[dbname]["path"]), uri=True)
+        conn = layer._connect(dbs[dbname]["path"])
         try:
             cur = conn.execute('SELECT * FROM "%s"'
                                % tname.replace('"', '""'))
