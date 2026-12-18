@@ -1,0 +1,587 @@
+"""Structured operations over the record tools: filter, aggregate, export,
+import, tag and bounded bulk edit/delete.
+
+A record tool already answers one sentence at a time. A person working a real
+list needs the same rows by a selector rather than by prose: every contact in
+Berlin, the expenses grouped by category, the shopping list as a CSV, a
+corrected import, one tag added to a set of notes, and a delete of the rows
+that matched a filter. Those are one generic capability, so they live here and
+every registry entry gets them from its own declaration - no tool is named in
+this file.
+
+Safety is the shape of the API, not a promise in a comment:
+
+  * a read is policy-filtered (`_read`), so a row hidden from this principal is
+    never listed, exported or selected;
+  * a write goes through `do_create`/`do_edit`/`do_delete`, the same choke
+    points as a sentence, so the policy, the journal and the undo entry are
+    the ones a single-record write already gets;
+  * a bulk edit or delete needs a selector and a `confirm_token` computed from
+    the exact rows it selected. Without the token the call only previews and
+    writes nothing; with a stale token it refuses, because the rows changed
+    between what the person saw and what they would have changed;
+  * every bulk call is capped (`MAX_BULK`), so one typo cannot rewrite an
+    archive;
+  * an argument that names a path is held inside the session workspace.
+"""
+import csv
+import datetime
+import hashlib
+import json
+import os
+import re
+
+from tools import export_files
+
+#: One bulk edit/delete call touches at most this many rows. A larger match is
+#: a selector that needs narrowing, not a bigger transaction.
+MAX_BULK = 100
+#: An export or a structured query pages through at most this many rows.
+MAX_EXPORT = 10000
+#: One import file carries at most this many records.
+MAX_IMPORT = 100
+#: A plain query returns this many rows unless the caller asks for another page.
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 500
+
+#: Extra record keys the structured layer understands besides the declared
+#: fields: `tags` is an annotation list, `id` addresses one row, and a relation
+#: field stores its canonical value plus `<field>_id`.
+EXTRA_KEYS = ("id", "tags")
+
+_FORMATS = ("csv", "json", "md", "xlsx", "pdf", "docx")
+
+# --- small helpers ---------------------------------------------------------
+
+def _text(payload):
+    return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _ok(payload):
+    return {"content": [{"type": "text", "text": _text(payload)}],
+            "isError": False}
+
+
+def _err(message):
+    return {"content": [{"type": "text", "text": str(message)}],
+            "isError": True}
+
+
+def _digest(payload):
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def _ops(args):
+    ops = args.get("ops")
+    return ops if isinstance(ops, dict) and ops else None
+
+
+def _workspace_path(ctl, path, what):
+    """A path inside this session's workspace, or a refusal.
+
+    The record tools serve one workspace, and an import or export that could
+    name any path on the host would read or write outside it. The check is on
+    the resolved path, so a symlink inside the workspace cannot point out.
+    """
+    base = os.path.realpath(ctl.data)
+    given = str(path)
+    if not os.path.isabs(given):
+        given = os.path.join(base, given)
+    real = os.path.realpath(os.path.abspath(given))
+    try:
+        inside = os.path.commonpath([real, base]) == base
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError("%s must be inside this session's workspace (%s)"
+                         % (what, ctl.data))
+    return real
+
+
+def _norm_key(key):
+    return re.sub(r"[^a-z0-9]+", "_", str(key).strip().lower()).strip("_")
+
+
+def _field_types(spec):
+    return {str(k): str(v) for k, v in (spec.get("fields") or {}).items()}
+
+
+def _allowed_keys(spec):
+    """Keys a selector or a change may name: the fields, tags, id, and the
+    stored id of every declared relation."""
+    keys = set(_field_types(spec)) | set(EXTRA_KEYS)
+    for field, decl in (spec.get("relations") or {}).items():
+        target = decl.get("target") if isinstance(decl, dict) else decl
+        if target and field != "uses":
+            keys.add(field + "_id")
+    return keys
+
+
+def _check_keys(spec, keys, what):
+    allowed = _allowed_keys(spec)
+    unknown = sorted(set(keys) - allowed)
+    if unknown:
+        raise ValueError(
+            "%s names %s, which %s does not declare (it has: %s)"
+            % (what, ", ".join(unknown), spec["name"],
+               ", ".join(sorted(allowed))))
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(v) for v in value]
+    return [part.strip() for part in str(value).split(",") if part.strip()]
+
+
+def _has_value(value):
+    return value not in (None, "", [], {})
+
+
+def _matches(rec, flt):
+    """One record against a filter: substring for text, value for numbers,
+    membership for a list-valued field such as tags."""
+    for key, want in flt.items():
+        got = rec.get(key)
+        if isinstance(want, list):
+            held = got if isinstance(got, list) else _as_list(got)
+            if not any(str(w).casefold() in str(h).casefold()
+                       for w in want for h in held):
+                return False
+        elif isinstance(want, bool):
+            if bool(got) is not want:
+                return False
+        elif isinstance(want, (int, float)):
+            try:
+                if abs(float(got) - float(want)) > 1e-9:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        elif want is None:
+            if _has_value(got):
+                return False
+        elif isinstance(got, list):
+            if not any(str(want).casefold() in str(h).casefold() for h in got):
+                return False
+        elif str(want).casefold() not in str(got or "").casefold():
+            return False
+    return True
+
+
+def _select(ctl, spec, ops, what):
+    """The rows a selector names, policy-filtered and bounded."""
+    flt = ops.get("filter")
+    ids = ops.get("ids")
+    if not flt and not ids:
+        raise ValueError("%s needs ops.filter or ops.ids; it never acts on "
+                         "the whole archive" % what)
+    return _rows(ctl, spec, ops)
+
+
+def _sort(rows, key):
+    field = str(key)
+    reverse = field.startswith("-")
+    if reverse:
+        field = field[1:]
+
+    def val(rec):
+        got = rec.get(field)
+        if isinstance(got, bool):
+            return (0, int(got))
+        try:
+            return (0, float(got))
+        except (TypeError, ValueError):
+            return (1, str(got or "").casefold())
+
+    return sorted(rows, key=val, reverse=reverse)
+
+
+def _label(rec):
+    for name in ("title", "item", "who", "id"):
+        if rec.get(name):
+            return str(rec[name])
+    return str(rec.get("id", "record"))
+
+
+# --- reads -----------------------------------------------------------------
+
+def _rows(ctl, spec, ops):
+    """The rows a read selector names, with the selector's shape checked."""
+    flt = ops.get("filter")
+    ids = ops.get("ids")
+    if flt is not None and not isinstance(flt, dict):
+        raise ValueError("ops.filter must be an object of field -> value")
+    if ids is not None and not isinstance(ids, list):
+        raise ValueError("ops.ids must be a list of record ids")
+    if flt:
+        _check_keys(spec, flt, "ops.filter")
+    rows = list(ctl._read(spec["name"]))
+    if ids:
+        wanted = {str(i) for i in ids}
+        rows = [r for r in rows if str(r.get("id")) in wanted]
+    if flt:
+        rows = [r for r in rows if _matches(r, flt)]
+    return rows
+
+
+def _query(ctl, spec, ops):
+    rows = _rows(ctl, spec, ops)
+    if ops.get("sort"):
+        _check_keys(spec, [str(ops["sort"]).lstrip("-")], "ops.sort")
+        rows = _sort(rows, ops["sort"])
+    out = {"status": "done", "tool": spec["name"], "action": "query"}
+    group = ops.get("group_by")
+    total = ops.get("sum_field")
+    if group or total:
+        for key in (group, total):
+            if key:
+                _check_keys(spec, [key], "ops.group_by/sum_field")
+        groups = {}
+        for rec in rows:
+            gkey = rec.get(group) if group else None
+            bucket = groups.setdefault(str(gkey), {
+                "key": gkey, "count": 0, "sum": 0.0})
+            bucket["count"] += 1
+            if total:
+                try:
+                    bucket["sum"] += float(rec.get(total) or 0)
+                except (TypeError, ValueError):
+                    pass
+        out["groups"] = sorted(groups.values(),
+                               key=lambda g: (-g["count"], str(g["key"])))
+        out["count"] = len(rows)
+        if total:
+            out["sumField"] = total
+            out["sum"] = round(sum(g["sum"] for g in out["groups"]), 6)
+            for group in out["groups"]:
+                group["sum"] = round(group["sum"], 6)
+        else:
+            for group in out["groups"]:
+                group.pop("sum", None)
+        return _ok(out)
+    try:
+        limit = int(ops.get("limit", DEFAULT_LIMIT))
+        offset = int(ops.get("offset", 0))
+    except (TypeError, ValueError):
+        raise ValueError("ops.limit and ops.offset must be integers")
+    if limit < 1:
+        raise ValueError("ops.limit must be at least 1")
+    limit = min(limit, MAX_LIMIT)
+    if offset < 0:
+        raise ValueError("ops.offset must not be negative")
+    page = rows[offset:offset + limit]
+    out.update({"records": page, "count": len(rows),
+                "returned": len(page)})
+    if len(page) != len(rows):
+        out["truncated"] = True
+    return _ok(out)
+
+
+def _headers(rows):
+    heads = []
+    for rec in rows:
+        for key in rec:
+            if str(key).startswith("_") or key in heads:
+                continue
+            heads.append(key)
+    return heads
+
+
+def _cell(value):
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return value
+
+
+def _export(ctl, spec, ops):
+    fmt = str(ops.get("format") or "").lower().lstrip(".")
+    path = ops.get("path")
+    if path and not fmt:
+        fmt = os.path.splitext(str(path))[1].lower().lstrip(".")
+    fmt = fmt or "csv"
+    if fmt not in _FORMATS:
+        raise ValueError("ops.format must be one of %s" % ", ".join(_FORMATS))
+    rows = _rows(ctl, spec, ops)
+    if ops.get("sort"):
+        _check_keys(spec, [str(ops["sort"]).lstrip("-")], "ops.sort")
+        rows = _sort(rows, ops["sort"])
+    try:
+        limit = int(ops.get("limit", MAX_EXPORT))
+    except (TypeError, ValueError):
+        raise ValueError("ops.limit must be an integer")
+    rows = rows[:min(max(limit, 1), MAX_EXPORT)]
+    if path:
+        target = _workspace_path(ctl, path, "ops.path")
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    else:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        folder = os.path.join(ctl.data, "exports")
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder,
+                              "%s-%s.%s" % (spec["name"], stamp, fmt))
+    headers = _headers(rows)
+    table = [[_cell(rec.get(h, "")) for h in headers] for rec in rows]
+    export_files.write_any(target, fmt, "%s list" % spec["name"],
+                           headers, table)
+    return _ok({"status": "done", "tool": spec["name"], "action": "query",
+                "export": target, "format": fmt, "count": len(rows),
+                "headers": headers})
+
+
+# --- writes -----------------------------------------------------------------
+
+def _coerce(field, ftype, value):
+    base = str(ftype).split("@", 1)[0]
+    if field == "tags":
+        return _as_list(value)
+    if base == "boolean":
+        if isinstance(value, bool):
+            return value
+        low = str(value).strip().lower()
+        if low in ("true", "yes", "1", "done", "x", "on"):
+            return True
+        if low in ("false", "no", "0", "", "off", "none"):
+            return False
+        raise ValueError("field %s is a boolean; got %r" % (field, value))
+    if base in ("money", "number"):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ValueError("field %s is a number; got %r" % (field, value))
+    if value is None:
+        return None
+    if isinstance(value, (list, dict)):
+        raise ValueError("field %s takes one value; got %r" % (field, value))
+    return str(value)
+
+
+def _clean_changes(spec, changes):
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("ops.changes must be a non-empty object")
+    _check_keys(spec, changes, "ops.changes")
+    types = _field_types(spec)
+    out = {}
+    for field, value in changes.items():
+        if field in types:
+            out[field] = _coerce(field, types[field], value)
+        elif field == "tags":
+            out[field] = _as_list(value)
+        else:
+            out[field] = value
+    return out
+
+
+def _tag_changes(rec, ops, changes):
+    add = _as_list(ops.get("tags_add"))
+    remove = _as_list(ops.get("tags_remove"))
+    if not add and not remove:
+        return changes
+    held = rec.get("tags")
+    held = held if isinstance(held, list) else _as_list(held)
+    tags = [t for t in held if t.casefold() not in {r.casefold()
+                                                   for r in remove}]
+    for tag in add:
+        if tag.casefold() not in {t.casefold() for t in tags}:
+            tags.append(tag)
+    merged = dict(changes)
+    merged["tags"] = tags
+    return merged
+
+
+def _bulk(ctl, spec, ops, action):
+    rows = _select(ctl, spec, ops, "a bulk %s" % action)
+    if not rows:
+        raise ValueError("no %s record matches that selector"
+                         % spec["name"])
+    if len(rows) > MAX_BULK:
+        raise ValueError(
+            "that selector matches %d records; a bulk %s is capped at %d. "
+            "Narrow it with more filter fields" % (len(rows), action, MAX_BULK))
+    if action == "edit":
+        changes = _clean_changes(spec, ops.get("changes"))
+    else:
+        changes = None
+    keyed = [[str(r.get("id")), repr(ctl._content_key(r))] for r in rows]
+    # The token stands for what the person saw AND what they asked to do with
+    # it: a different change set over the same rows is a different request.
+    signed = {"rows": keyed}
+    if action == "edit":
+        signed["changes"] = changes
+        signed["tags_add"] = _as_list(ops.get("tags_add"))
+        signed["tags_remove"] = _as_list(ops.get("tags_remove"))
+    token = _digest(signed)
+    given = str(ops.get("confirm_token") or "")
+    if given != token:
+        if given:
+            raise ValueError(
+                "the selection changed since that preview: %d %s record(s) "
+                "now match, not the ones the token was made from. Preview it "
+                "again" % (len(rows), spec["name"]))
+        preview = {"status": "pending_confirm", "tool": spec["name"],
+                   "action": action, "count": len(rows),
+                   "ids": [r.get("id") for r in rows],
+                   "labels": [_label(r) for r in rows][:10],
+                   "confirm_token": token,
+                   "note": "nothing was written: repeat the call with "
+                           "ops.confirm_token to apply it"}
+        if changes is not None:
+            preview["changes"] = changes
+        for key in ("tags_add", "tags_remove"):
+            if ops.get(key):
+                preview[key] = _as_list(ops[key])
+        return _ok(preview)
+    done, skipped = [], []
+    for rec in rows:
+        current = next((r for r in ctl._load(spec["name"])
+                        if r.get("id") == rec.get("id")), None)
+        if current is None:
+            skipped.append({"id": rec.get("id"), "why": "gone"})
+            continue
+        try:
+            if action == "edit":
+                got = ctl.do_edit(spec["name"], current,
+                                  _tag_changes(current, ops, changes))
+            else:
+                got = ctl.do_delete(spec["name"], current)
+        except Exception as e:  # policy refusal: report, keep the rest
+            skipped.append({"id": rec.get("id"), "why": str(e)})
+            continue
+        if got is None or got is False:
+            skipped.append({"id": rec.get("id"), "why": "not written"})
+        else:
+            done.append(rec.get("id"))
+    return _ok({"status": "done", "tool": spec["name"], "action": action,
+                "updated": done if action == "edit" else None,
+                "removed": done if action == "delete" else None,
+                "skipped": skipped, "count": len(done)})
+
+
+def _read_rows(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".json":
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            rows = data.get("rows") or data.get("records") or []
+            heads = data.get("headers")
+            if heads and rows and isinstance(rows[0], list):
+                # the shape this layer exports: headers plus one list per row
+                rows = [dict(zip(heads, row)) for row in rows]
+            data = rows
+        if not isinstance(data, list):
+            raise ValueError("a JSON import must be a list of records")
+        return data
+    if ext in (".csv", ".tsv"):
+        delim = "\t" if ext == ".tsv" else ","
+        with open(path, newline="", encoding="utf-8") as fh:
+            return list(csv.DictReader(fh, delimiter=delim))
+    raise ValueError("an import reads .csv, .tsv or .json; got %r" % ext)
+
+
+def _map_rows(spec, rows):
+    types = _field_types(spec)
+    lookup = {_norm_key(k): k for k in list(types) + ["tags"]}
+    # Bookkeeping an export carries back is not a column to import: the store
+    # assigns ids and history itself, so a round trip keeps the values.
+    ignored = {"id", "valid_from", "stated_since", "was", "created", "uses"}
+    out, bad = [], []
+    for index, raw in enumerate(rows):
+        if not isinstance(raw, dict):
+            bad.append({"row": index + 1, "why": "not an object"})
+            continue
+        row, unknown = {}, []
+        for key, value in raw.items():
+            if key is None or str(key).strip() == "":
+                continue
+            field = lookup.get(_norm_key(key))
+            if field is None:
+                if _norm_key(key) not in ignored \
+                        and not _norm_key(key).endswith("_id"):
+                    unknown.append(str(key))
+                continue
+            if value in (None, ""):
+                continue
+            try:
+                row[field] = _coerce(field, types.get(field, "value"), value)
+            except ValueError as e:
+                unknown.append(str(e))
+        if unknown:
+            bad.append({"row": index + 1, "why": "; ".join(unknown)})
+        elif row:
+            out.append(row)
+    return out, bad
+
+
+def _import(ctl, spec, ops):
+    path = ops.get("file")
+    if not path:
+        raise ValueError("ops.file is needed to import records")
+    target = _workspace_path(ctl, path, "ops.file")
+    if not os.path.isfile(target):
+        raise ValueError("no import file at %s" % target)
+    rows, bad = _map_rows(spec, _read_rows(target))
+    if bad:
+        raise ValueError("the import was refused: %s"
+                         % json.dumps(bad[:5], default=str))
+    if not rows:
+        raise ValueError("the import file holds no usable records")
+    if len(rows) > MAX_IMPORT:
+        raise ValueError("the import holds %d records; one import is capped "
+                         "at %d" % (len(rows), MAX_IMPORT))
+    token = _digest(rows)
+    given = str(ops.get("confirm_token") or "")
+    if given != token:
+        if given:
+            raise ValueError(
+                "the import file changed since that preview; read it again "
+                "and confirm the new token")
+        return _ok({"status": "pending_confirm", "tool": spec["name"],
+                    "action": "create", "count": len(rows),
+                    "sample": rows[:3], "confirm_token": token,
+                    "note": "nothing was written: repeat the call with "
+                            "ops.confirm_token to import"})
+    made, folded = [], []
+    held = {str(r.get("id")) for r in ctl._load(spec["name"])}
+    for row in rows:
+        got = ctl.do_create(spec["name"], dict(row))
+        if str(got.get("id")) in held:
+            folded.append(got.get("id"))
+        else:
+            made.append(got.get("id"))
+            held.add(str(got.get("id")))
+    return _ok({"status": "done", "tool": spec["name"], "action": "create",
+                "created": made, "folded": folded, "count": len(made)})
+
+
+# --- the seam ---------------------------------------------------------------
+
+def call(ctl, spec, args):
+    """Run one structured record operation, or None when this is a plain call.
+
+    A plain call keeps the sentence path exactly as it was; only a call that
+    carries `ops` enters here, and then it is answered as data rather than as
+    a sentence so nothing is silently reinterpreted.
+    """
+    ops = _ops(args)
+    if ops is None:
+        return None
+    action = args.get("action")
+    if isinstance(args.get("text"), str) and args["text"].strip():
+        return _err("give either text or ops, not both: ops is already a "
+                    "complete structured request")
+    try:
+        if action == "create":
+            return _import(ctl, spec, ops)
+        if action == "query":
+            if ops.get("format") or ops.get("path"):
+                return _export(ctl, spec, ops)
+            return _query(ctl, spec, ops)
+        if action in ("edit", "delete"):
+            return _bulk(ctl, spec, ops, action)
+        return _err("%s does not support ops for action %r"
+                    % (spec["name"], action))
+    except ValueError as e:
+        return _err(e)

@@ -8,8 +8,8 @@ reaching around it. Nothing here imports the model.
 import json
 import re
 
-from .declarations import _TYPE_SCHEMA
-from tools import batch_create
+from .declarations import OPS_SCHEMA, _TYPE_SCHEMA
+from tools import batch_create, record_ops
 
 PROTOCOL = "2025-06-18"
 
@@ -33,7 +33,8 @@ def mcp_tools(ctrl):
                                            "one once"},
                  "confirm": {"type": "boolean",
                              "description": "confirm a batch the tool asked "
-                                            "about (bulk, or a new target)"}}
+                                            "about (bulk, or a new target)"},
+                 "ops": dict(OPS_SCHEMA)}
         for field, typ in (spec.get("fields") or {}).items():
             props[field] = dict(_TYPE_SCHEMA.get(typ, {"type": "string"}))
         actions = ", ".join(spec.get("actions") or ["create"])
@@ -178,6 +179,9 @@ def call(ctrl, name, args):
                                      % (name, want, ", ".join(allowed))}],
                 "isError": True}
     try:
+        structured = record_ops.call(ctrl, spec, args)
+        if structured is not None:
+            return structured
         if want == "create":
             try:
                 expanded = batch_create.maybe_handle(ctrl, spec, args)

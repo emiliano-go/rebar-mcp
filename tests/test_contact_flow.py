@@ -127,7 +127,7 @@ titles = {c.get("title") for c in (r.get("records") or [])}
 gate("query lists both people", r.get("count") == 2
      and titles == {"ana silva", "ana costa"}, r.get("records"))
 
-# --- edit is gated, delete is not declared ----------------------------------
+# --- edit and delete are gated ---------------------------------------------
 r = turn("Change the Ana Costa contact to Monday")
 gate("contact edit asks to confirm", r.get("status") == "pending_confirm"
      and r.get("action") == "edit", r.get("status"))
@@ -135,8 +135,10 @@ r = turn("confirm")
 gate("confirmed edit applies", r.get("status") == "done",
      r.get("record"))
 r = turn("Delete the Ana Silva contact")
-gate("undeclared delete abstains", r.get("status") == "abstain"
-     and r.get("reason") == "action_not_allowed", r.get("reason"))
+gate("contact delete asks to confirm", r.get("status") == "pending_confirm"
+     and r.get("action") == "delete", r.get("status"))
+r = turn("confirm")
+gate("confirmed delete applies", r.get("status") == "done", r.get("record"))
 
 # --- a note is a taught topic, read back by topic ---------------------------
 r = turn("remember that my dentist is Dr. Paz")
@@ -154,7 +156,7 @@ r = m.tool("contacts", action="create", title="Ana", city="Lisbon",
 gate("structured contacts create", r.get("status") == "done"
      and "lisbon" in json.dumps(r).lower(), str(r)[:120])
 r = m.tool("contacts", action="query", session=sid)
-gate("structured contacts query", r.get("count") == 3, r.get("count"))
+gate("structured contacts query", r.get("count") == 2, r.get("count"))
 
 m.close()
 print("\nCONTACT-FLOW-DONE fails=%d" % FAIL)

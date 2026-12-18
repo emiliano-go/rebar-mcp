@@ -103,7 +103,13 @@
    ],
    "person_fields": [
     "who"
-   ]
+   ],
+   "relations": {
+    "who": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   }
   },
   {
    "name": "expenses",
@@ -141,7 +147,8 @@
     "item": "keyword",
     "amount": "money",
     "date": "date",
-    "currency": "value@currency"
+    "currency": "value@currency",
+    "category": "value@category"
    },
    "hard_fields": [],
    "nouns": {
@@ -195,7 +202,7 @@
     ]
    ],
    "version": "1.0",
-   "description": "Money spent, by item and amount, with the date it was spent.",
+   "description": "Money spent, by item and amount, with the date it was spent and an optional category.",
    "required": [
     "amount"
    ]
@@ -322,7 +329,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "id_prefix": "c",
    "fields": {
@@ -352,16 +360,18 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
     [
-     "add contact {title}",
+     "add a contact for {title}",
      {
       "birthday": "birthday {v}",
       "city": "in {v}"
@@ -398,7 +408,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "id_prefix": "i",
    "fields": {
@@ -431,11 +442,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
@@ -520,7 +533,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Invoices owed, with the amount and the date they fall due."
+   "description": "Invoices owed, with the amount and the date they fall due.",
+   "required": [
+    "amount"
+   ]
   },
   {
    "name": "crm",
@@ -551,7 +567,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "id_prefix": "a",
    "fields": {
@@ -580,11 +597,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
@@ -600,7 +619,13 @@
    "description": "Deals in progress, with the contact and the value on the table.",
    "person_fields": [
     "contact"
-   ]
+   ],
+   "relations": {
+    "contact": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   }
   },
   {
    "name": "inventory",
@@ -795,13 +820,15 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "id_prefix": "d",
    "fields": {
     "title": "keyword",
     "time": "time",
-    "done": "boolean"
+    "done": "boolean",
+    "date": "date"
    },
    "hard_fields": [],
    "nouns": {
@@ -831,11 +858,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
@@ -847,7 +876,7 @@
     ]
    ],
    "version": "1.0",
-   "description": "Medicine taken, with the time it was taken.",
+   "description": "Medicine taken, with the time it was taken and the day when one is stated.",
    "required": [
     "time"
    ]
@@ -919,7 +948,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Recurring charges, with the amount and when they renew."
+   "description": "Recurring charges, with the amount and when they renew.",
+   "required": [
+    "amount"
+   ]
   },
   {
    "name": "travel",
@@ -1029,7 +1061,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "id_prefix": "j",
    "fields": {
@@ -1057,11 +1090,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
@@ -1101,7 +1136,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "id_prefix": "g",
    "fields": {
@@ -1131,11 +1167,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
@@ -1150,7 +1188,13 @@
    "description": "Messages to send or already sent, with the recipient.",
    "person_fields": [
     "recipient"
-   ]
+   ],
+   "relations": {
+    "recipient": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   }
   },
   {
    "name": "facts",
@@ -1411,7 +1455,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Purchase orders placed, with amount and due date."
+   "description": "Purchase orders placed, with amount and due date.",
+   "required": [
+    "amount"
+   ]
   },
   {
    "name": "quotes",
@@ -1481,6 +1528,15 @@
    "description": "Estimates sent, with client, amount and expiry; done once accepted.",
    "person_fields": [
     "contact"
+   ],
+   "relations": {
+    "contact": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   },
+   "required": [
+    "amount"
    ]
   },
   {
@@ -1545,7 +1601,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Money received and paid out, categorized."
+   "description": "Money received and paid out, categorized.",
+   "required": [
+    "amount"
+   ]
   },
   {
    "name": "projects",
@@ -1630,7 +1689,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "fields": {
     "title": "keyword",
@@ -1655,11 +1715,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [
@@ -1869,7 +1931,13 @@
    "description": "Agreements signed, with the other party, value and expiry; done once signed.",
    "person_fields": [
     "party"
-   ]
+   ],
+   "relations": {
+    "party": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   }
   },
   {
    "name": "assets",
@@ -2091,7 +2159,8 @@
    "actions": [
     "create",
     "edit",
-    "query"
+    "query",
+    "delete"
    ],
    "fields": {
     "title": "keyword",
@@ -2121,11 +2190,13 @@
     "actions": [
      "create",
      "edit",
-     "query"
+     "query",
+     "delete"
     ],
     "privileges": [
      "read",
-     "local_write"
+     "local_write",
+     "destructive"
     ]
    },
    "phrasing": [

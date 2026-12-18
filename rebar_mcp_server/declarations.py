@@ -33,6 +33,56 @@ _TYPE_SCHEMA = {
     "keyword": {"type": "string", "description": "a record name"},
 }
 
+#: The structured-operation options every record tool accepts beside its own
+#: fields. One object rather than a dozen top-level arguments, so a tool's
+#: schema stays its declaration plus one documented capability. The behaviour
+#: is in tools/record_ops.py; the schema stays here with the other manifest
+#: tables so this module keeps importing nothing from the engine.
+OPS_SCHEMA = {
+    "type": "object",
+    "description": (
+        "structured operation options. query: filter/ids/sort/limit/offset, "
+        "or group_by/sum_field to aggregate, or format (with path) to export. "
+        "create: file (CSV/TSV/JSON inside this workspace) to import. "
+        "edit/delete: filter or ids to select rows, changes for an edit, and "
+        "the confirm_token the preview returns. tags_add/tags_remove annotate. "
+        "An import or a bulk edit/delete previews first and writes nothing "
+        "until the call is repeated with confirm_token."),
+    "properties": {
+        "filter": {"type": "object",
+                   "description": "field -> value; text matches a substring, "
+                                  "numbers and booleans match by value, a "
+                                  "list-valued field such as tags matches "
+                                  "membership"},
+        "ids": {"type": "array", "items": {"type": "string"},
+                "description": "record ids to select"},
+        "changes": {"type": "object",
+                    "description": "field -> new value, applied to every "
+                                   "selected row of an edit"},
+        "tags_add": {"type": "array", "items": {"type": "string"}},
+        "tags_remove": {"type": "array", "items": {"type": "string"}},
+        "limit": {"type": "integer"},
+        "offset": {"type": "integer"},
+        "sort": {"type": "string",
+                 "description": "field to sort by; prefix - for descending"},
+        "group_by": {"type": "string",
+                     "description": "field to group an aggregate by"},
+        "sum_field": {"type": "string",
+                      "description": "numeric field an aggregate sums"},
+        "format": {"type": "string",
+                   "enum": ["csv", "json", "md", "xlsx", "pdf", "docx"],
+                   "description": "export format for a query"},
+        "path": {"type": "string",
+                 "description": "export target inside this workspace"},
+        "file": {"type": "string",
+                 "description": "import source inside this workspace"},
+        "confirm_token": {"type": "string",
+                          "description": "the token a preview returned; "
+                                         "supplying it applies exactly that "
+                                         "selection"},
+    },
+}
+
 
 def load_registry():
     with open(REGISTRY, encoding="utf-8") as fh:
@@ -56,7 +106,8 @@ def mcp_tools(registry=None):
                                            "belong to"},
                  "confirm": {"type": "boolean",
                              "description": "confirm a batch the tool asked "
-                                            "about"}}
+                                            "about"},
+                 "ops": dict(OPS_SCHEMA)}
         for fname, ftype in (t.get("fields") or {}).items():
             props[fname] = dict(_TYPE_SCHEMA.get(ftype,
                                                  {"type": "string"}))

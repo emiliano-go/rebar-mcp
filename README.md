@@ -50,6 +50,29 @@ instead of as objects:
 through the wire, and the turn's returned result is the same with or without
 them.
 
+## Structured record operations
+
+Every record tool also accepts one generic `ops` object beside its own
+declared fields, so a whole table is workable without writing a sentence per
+row (`tools/record_ops.py`):
+
+| What | `action` + `ops` | Safety |
+|---|---|---|
+| Filter, sort, page | `query` + `filter`, `sort`, `limit`, `offset` | read-only, policy-filtered |
+| Aggregate | `query` + `group_by`, `sum_field` | read-only |
+| Export | `query` + `format` (`csv`, `json`, `md`, `xlsx`, `pdf`, `docx`), `path` | path held inside the session workspace |
+| Import | `create` + `file` (CSV, TSV or JSON) | previews first; writes only with the returned `confirm_token` |
+| Tag / status | `edit` + `changes`, `tags_add`, `tags_remove` | one edit per selected row, journaled |
+| Bulk edit / delete | `edit`/`delete` + `filter` or `ids` | needs a selector, capped at 100 rows, previews first, and a stale token is refused |
+
+A selector is never optional for a bulk write and never means "everything":
+the call previews the exact rows and returns a token derived from their
+content. Repeating the call with that token applies it; if a row changed in
+between, the token no longer matches and nothing is written. Rows go through
+`do_create`/`do_edit`/`do_delete`, so the access policy, journal and undo entry
+are the same ones a single sentence gets, and a per-record read stays
+policy-filtered (`_read`).
+
 ## Where the rules live
 
 `core_py/` (the shared vocabulary, routing rules and turn rules) stays in the
@@ -76,6 +99,7 @@ python3 tests/test_tools_only.py       # declaration contract
 python3 tests/test_registry_contract.py # contract keys are well formed
 python3 tests/test_all_tools.py        # every record tool through the engine
 python3 tests/test_contact_flow.py     # contacts and notes over the MCP wire
+python3 tests/test_record_ops.py       # filter/aggregate/export/import/tag/bulk over MCP
 python3 tests/test_calculator.py       # arithmetic computed, never retrieved
 python3 tests/test_currency.py         # conversion and table ordering
 python3 tests/test_docs_showcase.py    # concept questions over the archive

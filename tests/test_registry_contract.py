@@ -81,5 +81,36 @@ served = {m["name"] for m in declarations.mcp_tools(reg)}
 gate("every registry tool is in the MCP manifest",
      served == set(by_name), sorted(served ^ set(by_name))[:5])
 
+bad_cap = [t["name"] for t in tools
+           if list((t.get("capability") or {}).get("actions") or [])
+           != list(t.get("actions") or [])]
+gate("capability actions mirror the declared actions", not bad_cap,
+     bad_cap[:3])
+
+bad_priv = [t["name"] for t in tools
+            if "delete" in (t.get("actions") or [])
+            and "destructive" not in
+            ((t.get("capability") or {}).get("privileges") or [])]
+gate("a deleting tool declares the destructive privilege", not bad_priv,
+     bad_priv[:3])
+
+bad_rel = [(t["name"], field, decl.get("target"))
+           for t in tools
+           for field, decl in (t.get("relations") or {}).items()
+           if isinstance(decl, dict) and decl.get("target")
+           and decl["target"] not in by_name]
+gate("every relation target is a registered tool", not bad_rel,
+     bad_rel[:3])
+
+bad_rel_field = [(t["name"], field) for t in tools
+                 for field in (t.get("relations") or {})
+                 if field != "uses" and field not in (t.get("fields") or {})]
+gate("every field relation names a declared field", not bad_rel_field,
+     bad_rel_field[:3])
+
+manifest = declarations.mcp_tools(reg)
+gate("every manifest tool carries the structured ops capability",
+     all("ops" in m["inputSchema"]["properties"] for m in manifest))
+
 print("\nREGISTRY-CONTRACT-DONE fails=%d" % FAIL)
 sys.exit(0 if FAIL == 0 else 1)

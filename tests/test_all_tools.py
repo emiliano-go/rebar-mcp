@@ -22,6 +22,7 @@ for _p in (os.path.join(REBAR_HOME, "tool_system"), REBAR_HOME):
         sys.path.insert(0, _p)
 import rebar_mcp_server.records as server  # noqa: E402
 import rebar_mcp_server.engine as tool_ctl  # noqa: E402
+from tools import record_ops  # noqa: E402
 
 DATA = "/var/tmp/all_tools_probe"
 shutil.rmtree(DATA, ignore_errors=True)
@@ -37,6 +38,15 @@ KNOWN = {"travel": "Rome", "crm": "acme", "issues": "login", "jobs": "backend",
 registry = json.load(open(tool_ctl.BUNDLED))
 ctl = tool_ctl.ToolCtl(user="default", data=DATA)
 fails = 0
+made = {}
+
+
+def body(result):
+    text = (result.get("content") or [{}])[0].get("text", "")
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
 
 # A skeleton is written against the registry, so a renamed field has to fail
 # HERE and by name instead of surfacing later as a confusing refusal.
@@ -70,11 +80,45 @@ for spec in registry["tools"]:
         fails += 1
         continue
     out = ctl.handle(sentence)
+    if out.get("record"):
+        made[name] = out["record"]
     routed = out.get("tool") == name and out.get("action") == "create"
     ok = routed or out.get("status") in ("pending_confirm", "ask") and \
         out.get("tool") == name
     print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", name, sentence,
                                      out.get("status") or out.get("reason")))
+    if not ok:
+        fails += 1
+
+# The generic operation layer serves every entry the same way: a declared tool
+# is enough, no per-tool branch. A read selects and aggregates its rows, and a
+# delete of the row just created completes the lifecycle behind a preview
+# token.
+for spec in registry["tools"]:
+    name = spec["name"]
+    got = record_ops.call(ctl, spec, {"action": "query",
+                                      "ops": {"limit": 1}})
+    read = body(got)
+    ok = not got.get("isError") and isinstance(read, dict) \
+        and read.get("tool") == name
+    print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", name,
+                                     "structured query", "read"))
+    if not ok:
+        fails += 1
+        continue
+    rec = made.get(name)
+    if not rec or not rec.get("id"):
+        continue
+    preview = body(record_ops.call(
+        ctl, spec, {"action": "delete", "ops": {"ids": [rec["id"]]}}))
+    token = (preview or {}).get("confirm_token") if isinstance(preview, dict) \
+        else None
+    done = body(record_ops.call(
+        ctl, spec, {"action": "delete",
+                    "ops": {"ids": [rec["id"]], "confirm_token": token}}))
+    ok = isinstance(done, dict) and done.get("count") == 1
+    print("%-4s %-14s %-58s -> %s" % ("ok" if ok else "FAIL", name,
+                                     "previewed delete", done))
     if not ok:
         fails += 1
 
