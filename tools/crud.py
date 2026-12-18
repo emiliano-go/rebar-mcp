@@ -215,10 +215,16 @@ class CrudMixin:
             if duplicate is not None:
                 self._last_create_duplicate = duplicate
                 self._remember(tool, duplicate)
+                # nothing was written, so there is nothing for undo to take
+                # back: undoing an older change after a no-op would reach
+                # past what the person last asked for
+                self._undo_entry = None
                 return duplicate
         self._derive_relations(tool, rec)
         self._save(tool, records + [rec])
         self._journal(tool, "create", None, rec)
+        self._undo_entry = {"kind": "create", "tool": tool,
+                            "id": rec["id"], "after": dict(rec)}
         self._remember(tool, rec)
         return rec
 
@@ -276,6 +282,33 @@ class CrudMixin:
                                  "stated_since") and v is not None
                     and r.get(k) != v}
             if grew:
+                if "qty" in grew:
+                    # A set is restated to mean "more of it", not "only
+                    # this many": 10 g of eggs then 3 eggs is 10 g + 3,
+                    # not 3 g. Only quantities in the same unit add;
+                    # a number said in another measure ("3 eggs" after
+                    # "10 g eggs") is a correction of both the quantity
+                    # and the unit, because keeping grams on a count
+                    # would make the row claim something never said.
+                    try:
+                        old_n = (float(r["qty"])
+                                 if r.get("qty") is not None else None)
+                        new_n = float(grew["qty"])
+                    except (TypeError, ValueError):
+                        old_n = new_n = None
+                    if old_n is not None and new_n is not None:
+                        old_unit = str(r.get("unit") or "").strip().lower()
+                        # a sentence that states no unit counts things; it
+                        # does not inherit the old measure ("3 eggs" is not
+                        # 3 grams because the row said grams before)
+                        new_unit = str(grew.get("unit") or "").strip().lower()
+                        if old_unit == new_unit:
+                            grew["qty"] = old_n + new_n
+                        elif "unit" not in grew:
+                            # an explicit new unit is itself the correction;
+                            # without one the number is a count and the old
+                            # measure no longer describes the row
+                            grew["unit"] = ""
                 before = dict(r)
                 if "value" in grew:
                     now = _now_stamp()
@@ -297,6 +330,9 @@ class CrudMixin:
                 r.update(grew)
                 self._save(tool, records)
                 self._journal(tool, "edit", before, r)
+                self._undo_entry = {"kind": "edit", "tool": tool,
+                                    "id": r["id"], "before": before,
+                                    "after": dict(r)}
             self._remember(tool, r)
             return r
         return None
@@ -351,6 +387,9 @@ class CrudMixin:
                 self._derive_relations(tool, r)
                 self._save(tool, records)
                 self._journal(tool, "edit", before, r)
+                self._undo_entry = {"kind": "edit", "tool": tool,
+                                    "id": r["id"], "before": before,
+                                    "after": dict(r)}
                 self._remember(tool, r)
                 return r
         return None
@@ -371,7 +410,85 @@ class CrudMixin:
         # handed the parsed fields instead, it left that memory behind and a
         # forgotten fact kept answering.
         self._journal(tool, "delete", gone, None)
+        self._undo_entry = {"kind": "delete", "tool": tool,
+                            "id": gone["id"], "before": dict(gone)}
         return True
+
+    def _undo_label(self, rec):
+        for name in ("item", "title", "who", "id"):
+            if rec.get(name):
+                return str(rec[name])
+        return "record"
+
+    def _undo_refusal(self, tool, entry, why):
+        return {"status": "abstain", "reason": "no_record",
+                "tool": tool, "action": "undo",
+                "detail": "the %s %s %s, so I left it alone"
+                          % (tool, entry.get("id"), why)}
+
+    def undo_last(self):
+        """Take back the last mutation this session made, once.
+
+        Bounded on purpose: one step, only this user's own write, and only
+        while the row still holds exactly what that write left. A later
+        change - this session, another tool, another process - makes it a
+        refusal instead of a silent overwrite, because the row is no longer
+        the thing the person asked to take back. The slot is consumed by the
+        attempt, so a second "undo" cannot walk further back in history.
+        """
+        if getattr(self, "_read_only", False):
+            raise ReadOnlyWrite("undo")
+        entry = getattr(self, "_undo_entry", None)
+        self._undo_entry = None
+        if not entry:
+            return {"status": "abstain", "reason": "no_record",
+                    "tool": "undo", "action": "undo",
+                    "detail": "no change of mine to undo in this session"}
+        tool = entry["tool"]
+        records = self._load(tool)
+        cur = next((r for r in records if r.get("id") == entry["id"]), None)
+        if entry["kind"] == "create":
+            if cur is None:
+                return self._undo_refusal(tool, entry, "is already gone")
+            if self._content_key(cur) != self._content_key(entry["after"]):
+                return self._undo_refusal(tool, entry, "changed since I saved it")
+            self._authorize(tool, "delete")
+            self._save(tool, [r for r in records
+                              if r.get("id") != entry["id"]])
+            self._journal(tool, "delete", cur, None)
+            last = getattr(self, "_last_record", None)
+            if last and last.get("id") == entry["id"]:
+                self._last_record = None
+            return {"status": "done", "tool": tool, "action": "undo",
+                    "record": cur,
+                    "value": "Undone: removed the %s I just saved (%s)."
+                             % (tool, self._undo_label(cur))}
+        if entry["kind"] == "edit":
+            if cur is None:
+                return self._undo_refusal(tool, entry, "is already gone")
+            if self._content_key(cur) != self._content_key(entry["after"]):
+                return self._undo_refusal(tool, entry, "changed since I edited it")
+            self._authorize(tool, "edit")
+            restored = dict(entry["before"])
+            records[records.index(cur)] = restored
+            self._save(tool, records)
+            self._journal(tool, "edit", cur, restored)
+            return {"status": "done", "tool": tool, "action": "undo",
+                    "record": restored,
+                    "value": "Undone: restored the %s '%s' I edited."
+                             % (tool, self._undo_label(restored))}
+        # a delete is undone by putting the same row back: same id, same
+        # fields, so anything that referred to it still does
+        if cur is not None:
+            return self._undo_refusal(tool, entry, "is already back")
+        self._authorize(tool, "create")
+        restored = dict(entry["before"])
+        self._save(tool, records + [restored])
+        self._journal(tool, "create", None, restored)
+        return {"status": "done", "tool": tool, "action": "undo",
+                "record": restored,
+                "value": "Undone: restored the %s I removed (%s)."
+                         % (tool, self._undo_label(restored))}
 
     def _remember(self, tool, rec):
         """Note the record a turn just created or changed."""
@@ -1006,4 +1123,3 @@ class CrudMixin:
             return None
         return {"status": "done", "tool": tool, "action": "query",
                 "records": out, "source": "totem"}
-
