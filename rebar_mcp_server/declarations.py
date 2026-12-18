@@ -42,7 +42,8 @@ OPS_SCHEMA = {
     "type": "object",
     "description": (
         "structured operation options. query: filter/ids/sort/limit/offset, "
-        "or group_by/sum_field to aggregate, or format (with path) to export. "
+        "or group_by/sum_field/aggregate to reduce, join to resolve a relation, "
+        "fields to project, or format (with path) to export. "
         "create: file (CSV/TSV/JSON inside this workspace) to import. "
         "edit/delete: filter or ids to select rows, changes for an edit, and "
         "the confirm_token the preview returns. tags_add/tags_remove annotate. "
@@ -69,6 +70,29 @@ OPS_SCHEMA = {
                      "description": "field to group an aggregate by"},
         "sum_field": {"type": "string",
                       "description": "numeric field an aggregate sums"},
+        "aggregate": {
+            "type": "array",
+            "description": "reductions to compute per group: count, sum, avg, "
+                           "min, max or count_distinct of a field",
+            "items": {"type": "object",
+                      "properties": {
+                          "op": {"type": "string",
+                                 "enum": ["count", "sum", "avg", "min", "max",
+                                          "count_distinct"]},
+                          "field": {"type": "string"},
+                          "as": {"type": "string",
+                                 "description": "name the result is stored as"}},
+                      "required": ["op"]}},
+        "having": {"type": "object",
+                   "description": "aggregate name -> value, or {eq,min,max}, "
+                                  "to keep only the groups that match"},
+        "join": {"type": "array", "items": {"type": "string"},
+                 "description": "declared relation fields to resolve; each row "
+                                "gains <field>_record and a dotted path such "
+                                "as project.title reads through it"},
+        "fields": {"type": "array", "items": {"type": "string"},
+                   "description": "project only these fields (a relation field "
+                                  "must also be joined to read a dotted path)"},
         "format": {"type": "string",
                    "enum": ["csv", "json", "md", "xlsx", "pdf", "docx"],
                    "description": "export format for a query"},

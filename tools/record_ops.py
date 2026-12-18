@@ -51,6 +51,11 @@ EXTRA_KEYS = ("id", "tags")
 
 _FORMATS = ("csv", "json", "md", "xlsx", "pdf", "docx")
 
+#: Aggregate expressions ops.aggregate may name. They are the reductions a
+#: pipeline composes after a filter or a join, so each one is defined over the
+#: values of one field (or over the rows, for count).
+_AGG_OPS = ("count", "sum", "avg", "min", "max", "count_distinct")
+
 # --- small helpers ---------------------------------------------------------
 
 def _text(payload):
@@ -125,6 +130,41 @@ def _field_types(spec):
     return {str(k): str(v) for k, v in (spec.get("fields") or {}).items()}
 
 
+def _relation_fields(spec):
+    """field -> target tool, for every declared field relation.
+
+    `uses` is a derived list of tool names on a procedure, not a record
+    pointer, so it is not joinable.
+    """
+    out = {}
+    for field, decl in (spec.get("relations") or {}).items():
+        target = decl.get("target") if isinstance(decl, dict) else decl
+        if field != "uses" and target:
+            out[str(field)] = str(target)
+    return out
+
+
+def _path_value(rec, path):
+    """One value by name, following a joined relation for a dotted path.
+
+    `project.title` reads the title of the record `project` resolved to; a
+    row without that join (or without the relation) answers nothing rather
+    than reading a same-named key off the wrong object.
+    """
+    if not isinstance(rec, dict):
+        return None
+    head, _sep, rest = str(path).partition(".")
+    value = rec.get(head)
+    if not rest:
+        return value
+    if isinstance(value, dict):
+        return _path_value(value, rest)
+    joined = rec.get(head + "_record")
+    if isinstance(joined, dict):
+        return _path_value(joined, rest)
+    return None
+
+
 def _allowed_keys(spec):
     """Keys a selector or a change may name: the fields, tags, id, and the
     stored id of every declared relation."""
@@ -144,6 +184,18 @@ def _check_keys(spec, keys, what):
             "%s names %s, which %s does not declare (it has: %s)"
             % (what, ", ".join(unknown), spec["name"],
                ", ".join(sorted(allowed))))
+
+
+def _check_path(spec, path, joined, what):
+    """A field name, or `<relation>.<field>` when that relation was joined."""
+    text = str(path)
+    head, _sep, rest = text.partition(".")
+    _check_keys(spec, [head], what)
+    if rest:
+        if not rest or head not in joined:
+            raise ValueError(
+                "%s names %r, but ops.join did not include %r"
+                % (what, text, head))
 
 
 def _as_list(value):
@@ -205,7 +257,7 @@ def _sort(rows, key):
         field = field[1:]
 
     def val(rec):
-        got = rec.get(field)
+        got = _path_value(rec, field)
         if isinstance(got, bool):
             return (0, int(got))
         try:
@@ -214,6 +266,49 @@ def _sort(rows, key):
             return (1, str(got or "").casefold())
 
     return sorted(rows, key=val, reverse=reverse)
+
+
+def _join(ctl, spec, rows, fields):
+    """Resolve declared relation fields on every row, in place.
+
+    The stored `<field>_id` is the join key; the target record is read through
+    the same policy-filtered path as any other read, so a row the principal
+    cannot see is never joined into an answer. Returns the set of fields that
+    were joined, which is what a dotted path is allowed to follow.
+    """
+    if fields is None:
+        return set()
+    if not isinstance(fields, list):
+        raise ValueError("ops.join must be a list of relation fields")
+    rels = _relation_fields(spec)
+    joined = set()
+    for raw in fields:
+        field = str(raw)
+        if field not in rels:
+            raise ValueError(
+                "%s declares no field relation %r (it has: %s)"
+                % (spec["name"], field,
+                   ", ".join(sorted(rels)) or "none"))
+        target = rels[field]
+        if target not in getattr(ctl, "tools", {}):
+            raise ValueError("ops.join target %r is not a registered tool"
+                             % target)
+        index = {str(r.get("id")): r for r in ctl._read(target)}
+        for rec in rows:
+            rid = rec.get(field + "_id")
+            rec[field + "_record"] = index.get(str(rid)) if rid else None
+        joined.add(field)
+    return joined
+
+
+def _project(rows, spec, fields, joined):
+    """Keep only the named fields (a dotted name reads through a join)."""
+    if not isinstance(fields, list) or not fields:
+        raise ValueError("ops.fields must be a non-empty list")
+    for name in fields:
+        _check_path(spec, name, joined, "ops.fields")
+    return [{str(name): _path_value(rec, name) for name in fields}
+            for rec in rows]
 
 
 def _label(rec):
@@ -244,41 +339,157 @@ def _rows(ctl, spec, ops):
     return rows
 
 
-def _query(ctl, spec, ops):
-    rows = _rows(ctl, spec, ops)
-    if ops.get("sort"):
-        _check_keys(spec, [str(ops["sort"]).lstrip("-")], "ops.sort")
-        rows = _sort(rows, ops["sort"])
-    out = {"status": "done", "tool": spec["name"], "action": "query"}
-    group = ops.get("group_by")
-    total = ops.get("sum_field")
-    if group or total:
-        for key in (group, total):
-            if key:
-                _check_keys(spec, [key], "ops.group_by/sum_field")
-        groups = {}
-        for rec in rows:
-            gkey = rec.get(group) if group else None
-            bucket = groups.setdefault(str(gkey), {
-                "key": gkey, "count": 0, "sum": 0.0})
-            bucket["count"] += 1
-            if total:
+def _reduce(op, values):
+    """One aggregate over one group's values."""
+    if op == "count":
+        return len(values)
+    if op == "count_distinct":
+        return len({str(v) for v in values if _has_value(v)})
+    kept = [v for v in values if _has_value(v)]
+    if not kept:
+        return None
+    if op in ("sum", "avg"):
+        nums = []
+        for value in kept:
+            try:
+                nums.append(float(value))
+            except (TypeError, ValueError):
+                continue
+        if not nums:
+            return None
+        total = sum(nums)
+        return round(total if op == "sum" else total / len(nums), 6)
+    nums = []
+    for value in kept:
+        try:
+            nums.append(float(value))
+        except (TypeError, ValueError):
+            nums = None
+            break
+    if nums is not None:
+        return min(nums) if op == "min" else max(nums)
+    text = [str(v) for v in kept]
+    return min(text) if op == "min" else max(text)
+
+
+def _having_ok(value, want):
+    """One `ops.having` condition against a group's aggregate value."""
+    if isinstance(want, dict):
+        for key, bound in want.items():
+            if key == "eq" and value != bound:
+                return False
+            if key in ("min", "max"):
                 try:
-                    bucket["sum"] += float(rec.get(total) or 0)
-                except (TypeError, ValueError):
-                    pass
-        out["groups"] = sorted(groups.values(),
-                               key=lambda g: (-g["count"], str(g["key"])))
-        out["count"] = len(rows)
+                    if key == "min" and value < bound:
+                        return False
+                    if key == "max" and value > bound:
+                        return False
+                except TypeError:
+                    if key == "min" and str(value) < str(bound):
+                        return False
+                    if key == "max" and str(value) > str(bound):
+                        return False
+            elif key not in ("eq", "min", "max"):
+                raise ValueError(
+                    "ops.having conditions are eq/min/max, not %r" % key)
+        return True
+    return value == want
+
+
+def _group(rows, group):
+    buckets = {}
+    for rec in rows:
+        key = _path_value(rec, group) if group else None
+        buckets.setdefault(str(key), {"key": key, "rows": []})
+        buckets[str(key)]["rows"].append(rec)
+    return list(buckets.values())
+
+
+def _aggregate(rows, spec, ops, joined):
+    """Group and reduce, from either the legacy keys or aggregate expressions."""
+    group = ops.get("group_by")
+    if group:
+        _check_path(spec, group, joined, "ops.group_by")
+    exprs = ops.get("aggregate")
+    if exprs is None:
+        # the original shape: group_by counts, sum_field sums one column
+        total = ops.get("sum_field")
+        if total:
+            _check_path(spec, total, joined, "ops.sum_field")
+        groups = []
+        for bucket in _group(rows, group):
+            got = {"key": bucket["key"], "count": len(bucket["rows"])}
+            if total:
+                got["sum"] = round(sum(
+                    float(_path_value(r, total) or 0)
+                    for r in bucket["rows"]
+                    if _path_value(r, total) not in (None, "")), 6)
+            groups.append(got)
+        groups.sort(key=lambda g: (-g["count"], str(g["key"])))
+        out = {"status": "done", "tool": spec["name"], "action": "query",
+               "groups": groups, "count": len(rows)}
         if total:
             out["sumField"] = total
-            out["sum"] = round(sum(g["sum"] for g in out["groups"]), 6)
-            for group in out["groups"]:
-                group["sum"] = round(group["sum"], 6)
-        else:
-            for group in out["groups"]:
-                group.pop("sum", None)
+            out["sum"] = round(sum(g["sum"] for g in groups), 6)
         return _ok(out)
+    if not isinstance(exprs, list) or not exprs:
+        raise ValueError("ops.aggregate must be a non-empty list")
+    norm = []
+    for index, expr in enumerate(exprs):
+        if not isinstance(expr, dict):
+            raise ValueError("ops.aggregate[%d] must be an object" % index)
+        op = str(expr.get("op") or "").lower()
+        if op not in _AGG_OPS:
+            raise ValueError("ops.aggregate[%d].op must be one of %s"
+                             % (index, ", ".join(_AGG_OPS)))
+        field = expr.get("field")
+        if field:
+            _check_path(spec, field, joined, "ops.aggregate[%d].field" % index)
+        elif op != "count":
+            raise ValueError("ops.aggregate[%d] needs a field for %s"
+                             % (index, op))
+        alias = str(expr.get("as")
+                    or ("%s_%s" % (op, field) if field else op))
+        norm.append((op, field, alias))
+    groups = []
+    for bucket in _group(rows, group):
+        got = {"key": bucket["key"], "count": len(bucket["rows"])}
+        for op, field, alias in norm:
+            values = ([_path_value(r, field) for r in bucket["rows"]]
+                      if field else bucket["rows"])
+            got[alias] = _reduce(op, values)
+        groups.append(got)
+    having = ops.get("having")
+    if having is not None:
+        if not isinstance(having, dict):
+            raise ValueError("ops.having must be an object of aggregate -> "
+                             "value")
+        aliases = {alias for _op, _field, alias in norm}
+        unknown = sorted(set(having) - aliases)
+        if unknown:
+            raise ValueError("ops.having names %s, which ops.aggregate does "
+                             "not produce (it has: %s)"
+                             % (", ".join(unknown), ", ".join(sorted(aliases))))
+        groups = [g for g in groups
+                  if all(_having_ok(g.get(key), want)
+                         for key, want in having.items())]
+    groups.sort(key=lambda g: (-g["count"], str(g["key"])))
+    return _ok({"status": "done", "tool": spec["name"], "action": "query",
+                "groups": groups, "groupCount": len(groups),
+                "count": len(rows)})
+
+
+def _query(ctl, spec, ops):
+    rows = _rows(ctl, spec, ops)
+    joined = _join(ctl, spec, rows, ops.get("join"))
+    if ops.get("sort"):
+        _check_path(spec, str(ops["sort"]).lstrip("-"), joined, "ops.sort")
+        rows = _sort(rows, ops["sort"])
+    if ops.get("aggregate") is not None or ops.get("group_by") \
+            or ops.get("sum_field") or ops.get("having") is not None:
+        return _aggregate(rows, spec, ops, joined)
+    if ops.get("fields"):
+        rows = _project(rows, spec, ops["fields"], joined)
     try:
         limit = int(ops.get("limit", DEFAULT_LIMIT))
         offset = int(ops.get("offset", 0))
@@ -290,8 +501,8 @@ def _query(ctl, spec, ops):
     if offset < 0:
         raise ValueError("ops.offset must not be negative")
     page = rows[offset:offset + limit]
-    out.update({"records": page, "count": len(rows),
-                "returned": len(page)})
+    out = {"status": "done", "tool": spec["name"], "action": "query",
+           "records": page, "count": len(rows), "returned": len(page)}
     if len(page) != len(rows):
         out["truncated"] = True
     return _ok(out)
@@ -322,9 +533,12 @@ def _export(ctl, spec, ops):
     if fmt not in _FORMATS:
         raise ValueError("ops.format must be one of %s" % ", ".join(_FORMATS))
     rows = _rows(ctl, spec, ops)
+    joined = _join(ctl, spec, rows, ops.get("join"))
     if ops.get("sort"):
-        _check_keys(spec, [str(ops["sort"]).lstrip("-")], "ops.sort")
+        _check_path(spec, str(ops["sort"]).lstrip("-"), joined, "ops.sort")
         rows = _sort(rows, ops["sort"])
+    if ops.get("fields"):
+        rows = _project(rows, spec, ops["fields"], joined)
     try:
         limit = int(ops.get("limit", MAX_EXPORT))
     except (TypeError, ValueError):

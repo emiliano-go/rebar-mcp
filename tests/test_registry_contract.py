@@ -16,6 +16,7 @@ the shape instead:
 Run: python3 tests/test_registry_contract.py
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -108,9 +109,74 @@ bad_rel_field = [(t["name"], field) for t in tools
 gate("every field relation names a declared field", not bad_rel_field,
      bad_rel_field[:3])
 
+# --- the rest of the contract: declared, typed, and honest about it --------
+
+CRUD = {"create", "edit", "delete", "query"}
+bad_actions = [(t["name"], a) for t in tools for a in (t.get("actions") or ())
+               if a not in CRUD]
+gate("actions are the CRUD vocabulary", not bad_actions, bad_actions[:3])
+
+bad_hard = [(t["name"], f) for t in tools for f in (t.get("hard_fields") or ())
+            if f not in (t.get("fields") or {})]
+gate("hard fields are declared fields", not bad_hard, bad_hard[:3])
+
+FLAGS = ("set_like", "unique_topic", "locked", "confirm_create",
+         "surname_after_noun")
+bad_flags = [(t["name"], k) for t in tools for k in FLAGS
+             if k in t and not isinstance(t[k], bool)]
+gate("boolean contract flags are booleans", not bad_flags, bad_flags[:3])
+
+LEVELS = {"store", "compute", "external"}
+bad_cap_shape = []
+for t in tools:
+    capability = t.get("capability") or {}
+    if capability.get("level") not in LEVELS:
+        bad_cap_shape.append((t["name"], "level", capability.get("level")))
+    if not capability.get("evidence"):
+        bad_cap_shape.append((t["name"], "evidence", capability.get("evidence")))
+    if not isinstance(capability.get("privileges"), list):
+        bad_cap_shape.append((t["name"], "privileges", capability.get("privileges")))
+gate("capability declares a level, evidence and privileges",
+     not bad_cap_shape, bad_cap_shape[:3])
+
+bad_meta = [t["name"] for t in tools
+            if not t.get("description") or not t.get("version")]
+gate("every tool has a description and a version", not bad_meta,
+     bad_meta[:3])
+
+bad_ident = [t["name"] for t in tools
+             if not re.fullmatch(r"[a-z0-9]{1,8}", str(t.get("id_prefix") or ""))
+             or not str(t.get("archive") or "").endswith(".json")]
+gate("id prefixes and archive names are well formed", not bad_ident,
+     bad_ident[:3])
+
+bad_phrasing = []
+for t in tools:
+    entry = t.get("phrasing")
+    if not entry:
+        continue
+    pairs = [entry] if isinstance(entry[0], str) else entry
+    for pair in pairs:
+        lead, tail = pair[0], pair[1] if len(pair) > 1 else {}
+        for placeholder in re.findall(r"{(\w+)}", lead):
+            if placeholder not in (t.get("fields") or {}):
+                bad_phrasing.append((t["name"], "lead", placeholder))
+        for field in (tail or {}):
+            if field not in (t.get("fields") or {}):
+                bad_phrasing.append((t["name"], "tail", field))
+gate("phrasing names only declared fields", not bad_phrasing,
+     bad_phrasing[:3])
+
 manifest = declarations.mcp_tools(reg)
 gate("every manifest tool carries the structured ops capability",
      all("ops" in m["inputSchema"]["properties"] for m in manifest))
+
+OPS = (manifest[0]["inputSchema"]["properties"].get("ops") or {}) \
+    .get("properties") or {}
+gate("the structured ops schema declares the pipeline options",
+     {"filter", "ids", "sort", "group_by", "aggregate", "having", "join",
+      "fields", "format", "file", "confirm_token"} <= set(OPS),
+     sorted(OPS))
 
 print("\nREGISTRY-CONTRACT-DONE fails=%d" % FAIL)
 sys.exit(0 if FAIL == 0 else 1)
