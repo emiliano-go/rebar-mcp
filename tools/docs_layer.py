@@ -2660,10 +2660,25 @@ class DocsMixin:
         except Exception as e:
             sys.stderr.write("rebar documentary mirror failed: %s\n" % e)
             remembered = {"written": 0, "reason": "failed"}
+        # The distilled half of the same ingest: the documentary mirror keeps
+        # each section verbatim, the imprint keeps the durable claims in it
+        # (a fact, a preference, an event, a procedure) with the same file,
+        # section and byte anchor as provenance. Opt-in, idempotent per file
+        # digest, and never a reason for an ingest to fail.
+        try:
+            from core_py import memory_imprint as _imprint
+            if _imprint.enabled():
+                imprinted = _imprint.imprint_sections(
+                    doc, ctx.get("sections"), kept, owner=self.user)
+            else:
+                imprinted = {"written": 0, "documents": 0, "reason": "off"}
+        except Exception as e:
+            sys.stderr.write("rebar memory imprint failed: %s\n" % e)
+            imprinted = {"written": 0, "documents": 0, "reason": "failed"}
         r = {"status": "done", "tool": "docs", "action": "ingest",
              "files": len(kept), "bytes": len(doc), "source": src,
              "documents_only": docsonly, "skipped": skipped,
-             "memory": remembered}
+             "memory": remembered, "imprint": imprinted}
         if note:
             r["note"] = note
         return r
