@@ -54,6 +54,27 @@ python3 tests/test_mcp_security.py     # security regressions for the MCP surfac
 python3 tests/test_showcase_fixture.py # the showcase baseline, and safe re-seeding
 ```
 
+The suites are scripts: run them with `python3 tests/<name>.py`. Several
+decide at import time, so a pytest collector does not run them as test
+functions. The rebar `.venv` does not install pytest today; when a pytest
+runner is needed, use the system `python3` or the accroresolv venv
+(`../accroresolv/.venv/bin/python -m pytest`).
+
+## Known limits
+
+- Structured data is the supported path. A business question over a CSV,
+  XML, JSON, delimited text table or Markdown table is arithmetic over
+  parsed records. Free prose with embedded numbers stays extractive: the
+  number is read from the sentence, not reasoned about, because real
+  natural-language understanding is out of scope. Treat a prose-derived
+  figure as a quotation, not a computed total.
+- A slash date such as `01/11/2026` is ambiguous between day-first and
+  month-first. It keeps its readable label and is not placed into a month
+  or quarter, rather than being guessed into the wrong one.
+- Days overdue counts from an explicit "as of" date when the question
+  gives one; otherwise it counts from today, and the answer says which
+  day it used.
+
 ## Showcase fixture
 
 The record baseline the showcase script opens with is reproducible instead of

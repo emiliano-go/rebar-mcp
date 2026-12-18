@@ -1060,11 +1060,19 @@ def _text_records(path):
     delim = next((d for d in ",;\t|" if first.count(d)), "")
     if delim:
         # a header and its rows must agree on the column count: prose with
-        # one comma in its first line is not a table
+        # one comma in its first line is not a table. The header must also
+        # name every column once: "Dear Acme," followed by one prose line
+        # splits into the same two cells as a real table, and the empty
+        # second header is what tells the two apart.
         import csv
         probe = list(csv.reader(lines[:5], delimiter=delim))
         widths = {len(row) for row in probe if row}
-        if len(probe) >= 2 and len(widths) == 1 and next(iter(widths)) >= 2:
+        header = probe[0] if probe else []
+        labels = [cell.strip().lower() for cell in header]
+        if (len(probe) >= 2 and len(widths) == 1
+                and next(iter(widths)) >= 2
+                and all(labels)
+                and len(set(labels)) == len(labels)):
             return _csv_records(path)
     got = _kv_records(text, stem)
     if got:
@@ -2763,34 +2771,45 @@ class DocsMixin:
                     "file_read": True,
                     "detail": "%s is a binary file, not readable text"
                               % name}
-        if os.path.splitext(name)[1].lower() in DOCS_DATA_EXT:
+        ext = os.path.splitext(name)[1].lower()
+        # A text file that parses as records is data here for the same reason
+        # it is data in a numeric question: the read-back must not call it a
+        # document while the arithmetic calls it a table. Prose still reads
+        # as a document, because _is_data_file probes before anything is
+        # summarized.
+        if ext in DOCS_DATA_EXT or _is_data_file(path):
             try:
                 root, record_tag, rows, fields, issues = _data_records(path)
             except Exception as e:
-                what = ("is not well-formed XML"
-                        if os.path.splitext(name)[1].lower() == ".xml"
-                        else "could not be read as records")
-                return {"status": "abstain", "reason": "no_tool",
-                        "tool": "docs", "action": "query",
-                        "file_read": True,
-                        "detail": "%s %s: %s" % (name, what, e)}
-            if os.path.splitext(name)[1].lower() == ".xml":
-                value = _xml_summary(name, root, record_tag, rows, fields)
-            else:
-                value = _data_summary(name, record_tag, rows, fields)
-            if issues:
-                value += "\n\nData quality: " + " ".join(issues)
-            self._docs_last_data = {"name": name, "records": len(rows),
-                                    "fields": fields,
-                                    "record_tag": record_tag,
-                                    "value": value}
-        else:
-            text = raw.decode("utf-8", "replace")
-            lines = text.splitlines()
-            value = ("%s holds %d line%s (%d bytes). First lines:\n```text\n"
-                     "%s\n```" % (name, len(lines),
-                                  "" if len(lines) == 1 else "s", len(raw),
-                                  "\n".join(lines[:10])))
+                if ext in DOCS_DATA_EXT:
+                    what = ("is not well-formed XML" if ext == ".xml"
+                            else "could not be read as records")
+                    return {"status": "abstain", "reason": "no_tool",
+                            "tool": "docs", "action": "query",
+                            "file_read": True,
+                            "detail": "%s %s: %s" % (name, what, e)}
+                # a text file that stopped parsing between the probe and the
+                # read is a document after all, not a malformed data file
+                rows = None
+            if rows is not None:
+                if ext == ".xml":
+                    value = _xml_summary(name, root, record_tag, rows, fields)
+                else:
+                    value = _data_summary(name, record_tag, rows, fields)
+                if issues:
+                    value += "\n\nData quality: " + " ".join(issues)
+                self._docs_last_data = {"name": name, "records": len(rows),
+                                        "fields": fields,
+                                        "record_tag": record_tag,
+                                        "value": value}
+                return {"status": "done", "tool": "docs", "action": "query",
+                        "file_read": True, "value": value, "source": name}
+        text = raw.decode("utf-8", "replace")
+        lines = text.splitlines()
+        value = ("%s holds %d line%s (%d bytes). First lines:\n```text\n"
+                 "%s\n```" % (name, len(lines),
+                              "" if len(lines) == 1 else "s", len(raw),
+                              "\n".join(lines[:10])))
         return {"status": "done", "tool": "docs", "action": "query",
                 "file_read": True, "value": value, "source": name}
 
