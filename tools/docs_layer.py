@@ -102,7 +102,7 @@ DOCS_READ_FILE_RE = re.compile(
 
 # The archive holds data files as text too, but only these are parsed back into
 # records for a numeric question: an average over prose is not an average.
-DOCS_DATA_EXT = (".xml", ".csv")
+DOCS_DATA_EXT = (".xml", ".csv", ".json")
 DOCS_AVERAGE_RE = re.compile(r"\b(?:average|avg)\b|\bmean\b(?!\s+by\b)", re.I)
 # Business questions a received data file can own. They are routed before the
 # generic record/database layer, so a connected table never answers a question
@@ -111,7 +111,9 @@ _BUSINESS_INTENT_RE = re.compile(
     r"\b(?:average|avg|mean|total|sum|revenue|sales?|quantity|units?|sold|"
     r"orders?|records?|rows?|count|how many|number of|min|max|minimum|"
     r"maximum|cheapest|most expensive|highest|lowest|top|best|"
-    r"group(?:ed)? by|per|profit|margin|cost|tax|discount|markup)\b"
+    r"group(?:ed)? by|per|profit|margin|cost|tax|discount|markup|overdue|"
+    r"due\s+date|days\s+late|quarter|year[- ]over[- ]year|yoy|q[1-4]|"
+    r"(?:this|last|previous)\s+year)\b"
     r"|\.(?:xml|csv)\b", re.I)
 # A spending question about the owner's own ledger is the expenses tool's,
 # even while a received data file is loaded: "how much did i spend in total"
@@ -462,6 +464,32 @@ def _month_label(value):
     return "-".join(m.groups()) if m else (text or "(none)")
 
 
+def _year_month(value):
+    """(year, month) from an ISO-ish date cell, or None.
+
+    Only a leading YYYY-MM is trusted: "01/11/2026" is day-first in one
+    country and month-first in another, so placing it in a quarter would be
+    a guess. Unplaced rows are counted and said, not silently dropped.
+    """
+    m = re.match(r"\s*(\d{4})-(\d{1,2})", str(value or ""))
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def _period_label(value, word):
+    """The period a date cell falls in: "2026-Q3", "2026" or "2026-07"."""
+    ym = _year_month(value)
+    if ym is None:
+        return None
+    year, month = ym
+    if word == "year":
+        return str(year)
+    if word == "quarter":
+        return "%d-Q%d" % (year, (month - 1) // 3 + 1)
+    return "%d-%02d" % (year, month)
+
+
 def _sort_request(headers, numeric, question):
     """An explicit sort the owner asked for: ("alpha"|"metric", column)."""
     q = (question or "").lower()
@@ -650,19 +678,16 @@ def _avg_target(question, rows, fields):
         f, label = max(hits, key=lambda pair: len(pair[1]))
         return label, lambda row, f=f: _number(row.get(f))
 
-    def field(*names):
-        for f in fields:
-            if f.lower() in names:
-                return f
-        return None
-
-    qty = field("quantity", "qty", "units", "count")
-    price = field("unit_price", "unit price", "price", "cost", "amount")
+    qty, price, price_is_unit = _value_fields(fields)
 
     def order_value(row):
         a, b = (_number(row.get(qty)) if qty else None,
                 _number(row.get(price)) if price else None)
-        return a * b if a is not None and b is not None else None
+        if b is None:
+            return None
+        if price_is_unit and a is not None:
+            return a * b
+        return b
 
     if re.search(r"\b(?:sale|sales|order value|revenue|order total|"
                  r"ticket|basket)\b", q):
@@ -739,12 +764,14 @@ def _average_table(rows, fields, question):
 
 
 def _csv_records(path):
-    """-> (stem, "row", rows, fields) for a CSV data file.
+    """-> (stem, "row", rows, fields, issues) for a CSV data file.
 
     The encoding strips a UTF-8 BOM (Excel writes one, and it would otherwise
     become part of the first column's name), and the delimiter is sniffed from
     the header so a semicolon- or tab-separated export reads as columns
-    instead of one long name.
+    instead of one long name. Ragged rows are counted and reported: the
+    extra values are dropped by the reader, and saying so is the difference
+    between a total over the file and a total over part of it.
     """
     import csv
     with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
@@ -761,9 +788,13 @@ def _csv_records(path):
         # read the header while the file is open: after the with block an
         # unread empty file would raise "I/O operation on closed file"
         header = list(reader.fieldnames or [])
-        rows = []
+        rows, short, long = [], 0, 0
         for raw in reader:
             row = {}
+            if None in raw:
+                long += 1
+            if any(v is None for k, v in raw.items() if k is not None):
+                short += 1
             for k, v in raw.items():
                 if k is None:
                     continue
@@ -782,14 +813,75 @@ def _csv_records(path):
             if key and key not in fields:
                 fields.append(key)
     stem = os.path.splitext(os.path.basename(path))[0]
-    return stem, "row", rows, fields
+    issues = []
+    if long:
+        issues.append("%d row%s had more values than the header, so the "
+                      "extra values were dropped."
+                      % (long, "" if long == 1 else "s"))
+    if short:
+        issues.append("%d row%s had fewer values than the header, so the "
+                      "missing cells are empty."
+                      % (short, "" if short == 1 else "s"))
+    dupes = [h for h in dict.fromkeys(header)
+             if header.count(h) > 1]
+    if dupes:
+        issues.append("The header repeats %s; only the last column of each "
+                      "name is kept." % ", ".join(dupes))
+    return stem, "row", rows, fields, issues
 
 
 def _data_records(path):
-    """Records from an uploaded data file: XML or CSV."""
-    if os.path.splitext(path)[1].lower() == ".csv":
+    """Records from an uploaded data file: XML, CSV or JSON.
+
+    -> (stem, record_tag, rows, fields, issues); issues are the parse
+    problems worth saying out loud (ragged CSV rows), never silently lost.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".csv":
         return _csv_records(path)
-    return _xml_records(path)
+    if ext == ".json":
+        return _json_records(path)
+    root, record_tag, rows, fields = _xml_records(path)
+    return root, record_tag, rows, fields, []
+
+
+def _json_records(path):
+    """-> (stem, "record", rows, fields) for a JSON data file.
+
+    A top-level list of objects is the record set; an object holding one
+    list ({"orders": [...]}) uses that list, so an API export reads as
+    records instead of one wide row. A nested object or list stays in its
+    cell as compact JSON rather than being dropped.
+    """
+    import json
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        obj = json.load(fh)
+    if isinstance(obj, list):
+        items = obj
+    elif isinstance(obj, dict):
+        lists = [v for v in obj.values() if isinstance(v, list)]
+        items = max(lists, key=len) if lists else [obj]
+    else:
+        items = [obj]
+    rows = []
+    for item in items:
+        if isinstance(item, dict):
+            row = {}
+            for key, value in item.items():
+                if isinstance(value, (dict, list)):
+                    value = json.dumps(value, ensure_ascii=False,
+                                       separators=(",", ":"))
+                row[str(key)] = "" if value is None else str(value)
+            rows.append(row)
+        else:
+            rows.append({"value": "" if item is None else str(item)})
+    fields = []
+    for row in rows:
+        for key in row:
+            if key not in fields:
+                fields.append(key)
+    return (os.path.splitext(os.path.basename(path))[0], "record", rows,
+            fields, [])
 
 
 def _field_name(fields, *names):
@@ -799,6 +891,82 @@ def _field_name(fields, *names):
         if f.lower().replace("_", " ").strip() in wanted:
             return f
     return None
+
+
+def _value_fields(fields):
+    """-> (quantity, price, price_is_per_unit) for a data file.
+
+    A per-unit price and a line amount are different figures: with both
+    columns present, multiplying quantity by the line amount counts the
+    money twice ("2 x 500" for a 500 line), so unit_price wins and amount is
+    only read as the line total it is. An explicit price column outranks a
+    bare "amount", which an export often uses for the whole line.
+    """
+    qty = _field_name(fields, "quantity", "qty", "units", "count")
+    unit = _field_name(fields, "unit_price", "unit price", "price", "cost")
+    if unit:
+        return qty, unit, True
+    line = _field_name(fields, "amount", "line_total", "line total",
+                       "total", "extended_price", "extended price")
+    if line:
+        return qty, line, False
+    return qty, None, True
+
+
+def _rate_or_amount(values):
+    """How to read a discount/tax column: "rate" or "amount".
+
+    A column whose every value is at most 1 is a rate (0.05 = 5%); a column
+    with a value above 1 is money (a 5.00 tax on a small order). The whole
+    column is judged at once so a single 0.5 rate cannot flip the reading of
+    a column that is otherwise money.
+    """
+    if not values:
+        return None
+    return "rate" if all(abs(v) <= 1 for v in values) else "amount"
+
+
+_DATE_FIELD_NAMES = ("ordered_at", "order_date", "invoice_date",
+                     "created_at", "date", "period", "day")
+_GROUP_DIM_WORDS = {"customer", "client", "product", "item", "month",
+                    "quarter", "year", "region", "country", "category",
+                    "currency", "seller", "salesperson", "rep", "channel",
+                    "segment", "status", "city", "state", "department",
+                    "employee", "supplier", "vendor", "source"}
+
+
+def _dim_field(fields, word):
+    """The column a group-by word names, or None.
+
+    A time word ("month", "quarter", "year") is the date column; the
+    customer/product/currency roles keep their synonyms; anything else is
+    matched against the file's own field names, so "by region" works on a
+    file that has a region column.
+    """
+    word = (word or "").strip().lower()
+    if not word:
+        return None
+    if word in ("month", "quarter", "year", "period", "date", "day"):
+        return _field_name(fields, *_DATE_FIELD_NAMES)
+    if word in ("customer", "client", "buyer"):
+        return _field_name(fields, "customer", "client", "buyer")
+    if word in ("product", "item"):
+        return _field_name(fields, "product", "item", "sku")
+    if word in ("currency", "curr"):
+        return _field_name(fields, "currency", "curr")
+    return _field_name(fields, word)
+
+
+def _group_word(question):
+    """The dimension word in "by X" / "per X" / "for each X", or None."""
+    m = re.search(r"\b(?:by|per|for\s+each|group(?:ed)?\s+by)\s+"
+                  r"([a-z][a-z_ ]{0,24}?)"
+                  r"(?=\?|$|[,;]|\s+and\s+|\s+in\s+|\s+for\s+|\s+as\s+|\s+with\s+)",
+                  question or "")
+    if not m:
+        return None
+    word = re.split(r"\s+", m.group(1).strip())[0]
+    return word or None
 
 
 def _record_noun(record_tag, n):
@@ -818,6 +986,64 @@ def _data_summary(name, record_tag, rows, fields):
     return ("%s holds %d %s with fields: %s.\nFirst record: %s"
             % (name, len(rows), _record_noun(record_tag, len(rows)),
                ", ".join(fields), _record_line(rows[0], fields, 6)))
+
+
+def _join_candidates(data):
+    """File pairs that can be joined, as (label, path, tag, rows, fields).
+
+    A lookup file enriches a fact file on a shared key column (orders get
+    their customer's region). The lookup side must be unique on the key -
+    joining customers to a multi-order file would keep one arbitrary order
+    per customer and quietly change every total - and the pair must bring
+    at least one new column. The caller still has to get an answer from the
+    merged records; a join that answers nothing is discarded.
+    """
+    out = []
+    for i, (f, tag, rows, fields, _issues) in enumerate(data):
+        for j, (g, _tag2, rows2, fields2, _issues2) in enumerate(data):
+            if i == j or not rows or not rows2:
+                continue
+            lower2 = {x.lower(): x for x in fields2}
+            shared = [x for x in fields if x.lower() in lower2]
+            if not shared:
+                continue
+            key = next((x for x in shared if x.lower() in (
+                "customer", "client", "account", "email", "id", "order_id",
+                "product", "sku", "region")), shared[0])
+            other_key = lower2[key.lower()]
+            have = {x.lower() for x in fields}
+            extra = [y for y in fields2 if y.lower() not in have]
+            if not extra:
+                continue
+            lookup, unique = {}, True
+            for r in rows2:
+                k = str(r.get(other_key, "")).strip().lower()
+                if not k:
+                    continue
+                if k in lookup:
+                    unique = False
+                    break
+                lookup[k] = r
+            if not unique or not lookup:
+                continue
+            merged, matched = [], 0
+            for r in rows:
+                m = dict(r)
+                o = lookup.get(str(r.get(key, "")).strip().lower())
+                if o:
+                    matched += 1
+                    for y in extra:
+                        m[y] = o.get(y, "")
+                merged.append(m)
+            if not matched:
+                continue
+            label = "%s + %s" % (os.path.basename(f), os.path.basename(g))
+            out.append((len(rows), label, f, tag, merged,
+                        list(fields) + extra))
+    # the fact table is the file with the rows to enrich
+    out.sort(key=lambda c: -c[0])
+    return [(label, f, tag, rows, fields)
+            for _n, label, f, tag, rows, fields in out]
 
 
 def _ranked_table(rows, dim, currency, amount, limit):
@@ -1008,7 +1234,17 @@ def _converted_block(block, target, col=1):
     if no_rate:
         note += (" No bundled rate for %s, so those rows are marked and left "
                  "unconverted." % ", ".join(sorted(set(no_rate))))
-    block["note"] = ((block["note"] + " ") if block.get("note") else "") + note
+    # a total converted to one currency IS a combined figure: the "never
+    # added together" warning would contradict the request it just served
+    old = (block.get("note") or "").replace(
+        " Currencies are grouped and never added together.", "")
+    if (not no_rate
+            and str(block.get("title") or "").lower().startswith("total")):
+        converted = [_number(row[-2]) for row in rows]
+        if rows and all(v is not None for v in converted):
+            note += (" Total in %s: %s (the converted rows summed)."
+                     % (target, _num(sum(converted))))
+    block["note"] = ((old + " ") if old else "") + note
     return block
 
 
@@ -1026,14 +1262,19 @@ def _business_block(name, record_tag, rows, fields, question):
     total = len(rows)
     noun = _record_noun(record_tag, total)
     cite = bool(_CITE_ASK_RE.search(q))
-    qty = _field_name(fields, "quantity", "qty", "units", "count")
-    price = _field_name(fields, "unit_price", "unit price", "price", "amount")
+    qty, price, price_is_unit = _value_fields(fields)
     cur = _field_name(fields, "currency", "curr")
-    oid = _field_name(fields, "order_id", "order id", "id")
+    oid = _field_name(fields, "order_id", "order id", "invoice_id",
+                      "invoice id", "id", "number", "ref", "reference")
     cust = _field_name(fields, "customer", "client", "buyer")
     prod = _field_name(fields, "product", "item", "sku")
     when = _field_name(fields, "ordered_at", "order_date", "date",
                        "created_at")
+    tax = _field_name(fields, "tax", "vat", "gst")
+    disc = _field_name(fields, "discount", "disc", "rebate")
+    cost = _field_name(fields, "cost", "unit_cost", "unit cost", "cogs")
+    due = _field_name(fields, "due_date", "due date", "due",
+                      "payment_due", "payment due")
 
     def currency(row):
         return (row.get(cur) or "").strip().upper() if cur else ""
@@ -1041,15 +1282,55 @@ def _business_block(name, record_tag, rows, fields, question):
     def amount(row):
         a = _number(row.get(qty)) if qty else None
         b = _number(row.get(price)) if price else None
-        if a is not None and b is not None:
+        if b is None:
+            return None
+        if price_is_unit and a is not None:
             return a * b
         return b
+
+    def column_values(field):
+        return [v for v in (_number(row.get(field)) for row in rows)
+                if v is not None]
+
+    tax_mode = _rate_or_amount(column_values(tax)) if tax else None
+    disc_mode = _rate_or_amount(column_values(disc)) if disc else None
+    names_tax = bool(re.search(r"\b(?:tax|vat|gst)\b", qn))
+    names_disc = bool(re.search(r"\b(?:discount|disc|rebate)\b", qn))
+    names_net = bool(re.search(r"\b(?:net|after|payable|due|grand\s+total)\b",
+                               qn))
+    names_profit = bool(re.search(r"\b(?:margin|profit)\b", qn))
+    include_disc = bool(disc) and (names_disc or names_net)
+    include_tax = bool(tax) and (names_tax or names_net)
+
+    def discount_of(row, gross):
+        value = _number(row.get(disc)) if disc else None
+        if value is None:
+            return 0.0
+        return gross * value if disc_mode == "rate" else value
+
+    def tax_of(row, base):
+        value = _number(row.get(tax)) if tax else None
+        if value is None:
+            return 0.0
+        return base * value if tax_mode == "rate" else value
 
     target = _conversion_target(q)   # "average sales in USD", or None
 
     def show(block):
+        """An answer: its text, the refusal flag, and the table it built."""
         block["question"] = q
-        return _block_text(block, name, total, noun, cite)
+        if block.get("order") != "preserve":
+            # the rows are ordered once, here, so the table the owner reads
+            # and the table "export that" writes are the same order
+            block["rows"] = _ordered_rows(
+                block["headers"], block["rows"],
+                set(block.get("numeric") or ()), question=q,
+                primary=block.get("primary"))
+        return _block_text(block, name, total, noun, cite), False, block
+
+    def refuse(text):
+        """A named refusal: honest, but another file may still answer."""
+        return text, True, None
 
     # 0. a record named by its id is that record, not an aggregate
     if oid:
@@ -1069,12 +1350,14 @@ def _business_block(name, record_tag, rows, fields, question):
                 _record_line(row, fields))
             if cite:
                 line += "\n\n" + _cite_line(name, total, noun)
-            return line
+            return line, False, None
 
     # 1. a metric the file does not hold: refuse by name, never guess
     missing = [m for m in _METRIC_WORDS
                if re.search(r"\b%s\b" % m, qn)
-               and _field_name(fields, m) is None]
+               and _field_name(fields, m) is None
+               # a margin is computed from cost when the file holds one
+               and not (m in ("margin", "profit") and cost)]
     if missing:
         text = ("This data has no %s field, so I can't compute %s from it. "
                 "It holds: %s. I won't guess a figure or ask another tool "
@@ -1082,23 +1365,25 @@ def _business_block(name, record_tag, rows, fields, question):
                                ", ".join(fields)))
         if cite:
             text += "\n\n" + _cite_line(name, total, noun)
-        return text
+        return refuse(text)
 
     # 1.5 a dimension the question splits by: refuse by name when the data
     #     has no such column, instead of silently answering a different
     #     question (a "by month" total without dates is not a monthly total)
-    m_dim = re.search(r"\b(?:by|per|for\s+each|group(?:ed)?\s+by)\s+"
-                      r"(customer|product|month|currency)\b", qn)
-    if m_dim:
-        role = {"customer": cust, "product": prod, "month": when,
-                "currency": cur}[m_dim.group(1)]
-        if role is None:
-            text = ("This data has no %s column to group by, so I can't "
-                    "answer that as asked. It holds: %s."
-                    % (m_dim.group(1), ", ".join(fields)))
-            if cite:
-                text += "\n\n" + _cite_line(name, total, noun)
-            return text
+    dim_word = _group_word(qn)
+    dim_field = _dim_field(fields, dim_word) if dim_word else None
+    # an average that the file can actually compute still answers: the
+    # average table is per currency, so "average sales per country" over a
+    # file without countries is the currency average, not a dead end
+    if (dim_word in _GROUP_DIM_WORDS and dim_field is None
+            and not (DOCS_AVERAGE_RE.search(q)
+                     and _avg_target(q, rows, fields) is not None)):
+        text = ("This data has no %s column to group by, so I can't "
+                "answer that as asked. It holds: %s."
+                % (dim_word, ", ".join(fields)))
+        if cite:
+            text += "\n\n" + _cite_line(name, total, noun)
+        return refuse(text)
 
     # 2. average: the per-currency paragraph, with its count and definition
     if DOCS_AVERAGE_RE.search(q):
@@ -1112,7 +1397,7 @@ def _business_block(name, record_tag, rows, fields, question):
             text = _missing_amount_text(absent, fields, "average")
             if cite:
                 text += "\n\n" + _cite_line(name, total, noun)
-            return text
+            return refuse(text)
 
     # 3. counts, including a count per currency
     if re.search(r"\b(?:count|how many|number of)\b", qn):
@@ -1130,7 +1415,7 @@ def _business_block(name, record_tag, rows, fields, question):
             text = "This data holds %d %s." % (total, noun)
             if cite:
                 text += "\n\n" + _cite_line(name, total, noun)
-            return text
+            return text, False, None
 
     # 4. quantity sold
     if qty and re.search(r"\b(?:quantity|units?|items?|pieces?)\b", qn) \
@@ -1140,7 +1425,7 @@ def _business_block(name, record_tag, rows, fields, question):
         text = "%g units across %d %s." % (sum(values), total, noun)
         if cite:
             text += "\n\n" + _cite_line(name, total, noun)
-        return text
+        return text, False, None
 
     # 5. top customer / product
     m_top = re.search(r"\b(?:top|best|highest)\s+(?:(\d+)\s+)?"
@@ -1166,30 +1451,126 @@ def _business_block(name, record_tag, rows, fields, question):
         if block is not None:
             return show(_converted_block(block, target, col=3))
 
-    # 6. grouped totals by a named dimension
-    m_group = re.search(r"\b(?:by|per|group(?:ed)?\s+by|for each)\s+"
-                        r"(customer|product|month|currency)\b", qn)
-    if m_group:
-        dimword = m_group.group(1)
+    # 5.8 a named period comparison: "Q3 vs Q4", "this year vs last year"
+    m_periods = re.findall(r"\bq([1-4])\b", qn)
+    wants_yoy = bool(re.search(r"\b(?:year[- ]over[- ]year|yoy)\b"
+                               r"|\b(?:this|last|previous)\s+year\b", qn))
+    if when and price and (m_periods or wants_yoy):
+        wanted = sorted({int(n) for n in m_periods})
+        per, years = {}, set()
+        skipped = 0
+        for row in rows:
+            ym = _year_month(row.get(when))
+            if ym is None:
+                skipped += 1
+                continue
+            year, month = ym
+            years.add(year)
+            value = amount(row)
+            if value is None:
+                continue
+            labels = []
+            if wants_yoy:
+                labels.append(str(year))
+            quarter = (month - 1) // 3 + 1
+            if wanted and quarter in wanted:
+                labels.append("%d-Q%d" % (year, quarter))
+            for label in labels:
+                slot = per.setdefault((currency(row), label), [0.0, 0])
+                slot[0] += value
+                slot[1] += 1
+        # a requested period with no rows is a zero, never an absent row:
+        # "Q3 vs Q4" must show both sides of the comparison
+        for cur in {c for c, _ in per} or {""}:
+            for year in sorted(years):
+                for quarter in wanted:
+                    per.setdefault((cur, "%d-Q%d" % (year, quarter)),
+                                   [0.0, 0])
+                if wants_yoy:
+                    per.setdefault((cur, str(year)), [0.0, 0])
+        if per:
+            body = [[c or "(none)", label, _num(v), n]
+                    for (c, label), (v, n) in per.items()]
+            note = "Periods come from the %s column." % when
+            if wanted:
+                note += (" Q3 is July-September and Q4 is October-December.")
+            if wants_yoy:
+                note += (" Each year is its own row for the year comparison;"
+                         " the data covers %s."
+                         % ", ".join(str(y) for y in sorted(years)))
+            if skipped:
+                note += (" %d record%s had no ISO date I could place in a "
+                         "period and %s not counted."
+                         % (skipped, "" if skipped == 1 else "s",
+                            "is" if skipped == 1 else "are"))
+            block = {"title": ("Revenue by period"
+                               if not wanted else "Revenue by quarter"),
+                     "headers": ["Currency", "Period",
+                                 "Total order value", "Orders"],
+                     "rows": body, "numeric": (2, 3), "note": note}
+            return show(_converted_block(block, target, col=2))
+
+    # 6. grouped totals by a named dimension (any column, not a fixed list)
+    if dim_word and dim_field:
+        dimword = dim_word
         if dimword == "currency" and cur:
             per = _per_currency(rows, currency, amount)
             if per:
                 block = {"title": "Totals by currency",
                          "headers": ["Currency", "Total order value",
                                      "Orders"],
-                         "rows": [[c, _num(sum(v)), len(v)]
+                         "rows": [[c or "(none)", _num(sum(v)), len(v)]
                                   for c, v in per.items()],
                          "numeric": (1, 2)}
                 return show(_converted_block(block, target))
-        dim = {"customer": cust, "product": prod, "month": when}.get(dimword)
+        dim = dim_field
         if dim:
-            if dimword == "month":
-                label_of = lambda row, d=dim: _month_label(row.get(d))
+            if dimword in ("month", "quarter", "year", "period", "date",
+                           "day"):
+                label_of = lambda row, d=dim, w=dimword: (
+                    _period_label(row.get(d), w) or _month_label(row.get(d)))
             else:
                 label_of = lambda row, d=dim: (row.get(d) or "(none)").strip()
             block = _grouped_table(rows, dimword, label_of, currency, amount)
             if block is not None:
                 return show(_converted_block(block, target, col=2))
+
+    # 6.5 due dates: how overdue a record is, counted from today
+    if due and re.search(r"\b(?:overdue|due|late)\b", qn):
+        import datetime
+        today = datetime.date.today()
+        body, unread = [], 0
+        for row in rows:
+            m = re.match(r"\s*(\d{4})-(\d{1,2})-(\d{1,2})",
+                         str(row.get(due) or ""))
+            if not m:
+                unread += 1
+                continue
+            day = datetime.date(*(int(x) for x in m.groups()))
+            days = (today - day).days
+            if days <= 0 and re.search(r"\boverdue\b", qn):
+                continue
+            ident = str(row.get(oid) or row.get(cust) or row.get(prod) or "")
+            value = amount(row)
+            body.append([ident, day.isoformat(),
+                         ("%d" % days) if days > 0 else "not yet due",
+                         _num(value) if value is not None else "-"])
+        if body:
+            note = ("Days overdue counts from today (%s) past the due "
+                    "date; 'not yet due' means the date is still ahead."
+                    % today.isoformat())
+            if unread:
+                note += (" %d record%s had no ISO due date and %s not "
+                         "shown." % (unread, "" if unread == 1 else "s",
+                                     "is" if unread == 1 else "are"))
+            block = {"title": "Records by due date",
+                     "headers": ["Record", "Due date", "Days overdue",
+                                 "Order value"],
+                     "rows": body, "numeric": (3,), "note": note}
+            return show(block)
+        if unread < total:
+            return ("No record is overdue as of %s." % today.isoformat(),
+                    False, None)
 
     # 7. extremes
     m_ext = re.search(r"\b(min|minimum|lowest|cheapest|max|maximum|highest|"
@@ -1220,37 +1601,99 @@ def _business_block(name, record_tag, rows, fields, question):
                      "numeric": (1,)}
             return show(_converted_block(block, target))
 
-    # 8. totals / revenue
-    if re.search(r"\b(?:total|sum|revenue|sales?|turned over)\b", qn):
-        if qty and price:
-            per = _per_currency(rows, currency, amount)
-            if per:
-                block = {"title": "Total order value",
-                         "headers": ["Currency", "Total order value",
-                                     "Orders"],
-                         "rows": [[c, _num(sum(v)), len(v)]
-                                  for c, v in per.items()],
-                         "numeric": (1, 2),
-                         "note": ("Summed as quantity x unit_price per "
-                                  "record.")}
-                if len(per) > 1:
-                    block["note"] += (" Currencies are grouped and never "
-                                      "added together.")
-                return show(_converted_block(block, target))
+    # 8. totals / revenue, including the adjusted figures (discount, tax,
+    #    margin): a column the question names is applied, never ignored
+    if (re.search(r"\b(?:total|sum|revenue|sales?|turned over)\b", qn)
+            or names_tax or names_disc or names_profit):
+        metric = "gross"
+        if names_profit and cost:
+            metric = "margin"
+        elif names_tax and not re.search(
+                r"\b(?:after|including|with|net|payable|due|grand)\b", qn):
+            metric = "tax"
+        elif names_disc and not names_tax and not re.search(
+                r"\b(?:after|net|payable|due|final)\b", qn):
+            metric = "discount"
+        elif include_tax or include_disc:
+            metric = "net"
+
+        def figure(row):
+            gross = amount(row)
+            if gross is None:
+                return None
+            # a tax, margin or net figure is on the discounted line value:
+            # the discount column is applied whenever one of those is asked
+            # for, not only when the sentence repeats "after discount"
+            d = (discount_of(row, gross)
+                 if disc and metric != "gross" else 0.0)
+            base = gross - d
+            t = (tax_of(row, base)
+                 if tax and (include_tax or metric == "tax") else 0.0)
+            if metric == "tax":
+                return t
+            if metric == "discount":
+                return d
+            if metric == "margin":
+                c = _number(row.get(cost)) if cost else None
+                if c is None:
+                    return None
+                if qty and price_is_unit:
+                    c = c * (_number(row.get(qty)) or 0.0)
+                return base - c
+            return base + t
+
+        per = _per_currency(rows, currency, figure) if price else {}
+        if per:
+            title, head = {
+                "tax": ("Total tax", "Tax"),
+                "discount": ("Total discount", "Discount"),
+                "margin": ("Total margin", "Margin"),
+                "net": ("Net total", "Net total"),
+                "gross": ("Total order value", "Total order value"),
+            }[metric]
+            note = {
+                "gross": "Summed as quantity x unit_price per record.",
+                "net": ("Net = quantity x unit_price, minus discount, "
+                        "plus tax per record."),
+                "tax": ("Tax summed per record, on the discounted line "
+                        "value."),
+                "discount": "Discount summed per record.",
+                "margin": ("Margin = the discounted line value minus cost, "
+                           "summed per record."),
+            }[metric]
+            if metric in ("net", "tax", "discount", "margin"):
+                note += (" A discount/tax column whose values are all at "
+                         "most 1 is read as a rate, a larger value as "
+                         "money.")
+            if metric == "margin":
+                note += (" Cost is read per record; it is multiplied by "
+                         "quantity only when it is a per-unit price column.")
+            if metric == "gross" and (disc or tax):
+                note += (" Discount and tax are not applied to this figure; "
+                         "ask for the net total to include them.")
+            block = {"title": title,
+                     "headers": ["Currency", head, "Orders"],
+                     "rows": [[c or "(none)", _num(sum(v)), len(v)]
+                              for c, v in per.items()],
+                     "numeric": (1, 2), "note": note}
+            if len(per) > 1:
+                block["note"] += (" Currencies are grouped and never "
+                                  "added together.")
+            return show(_converted_block(block, target))
         absent = _missing_amount(qn, qty, price)
         if absent:
             text = _missing_amount_text(absent, fields, "total")
             if cite:
                 text += "\n\n" + _cite_line(name, total, noun)
-            return text
+            return refuse(text)
 
     # 9. read-back: "what is in orders.xml" is a summary, not a search hit
-    names_file = (re.search(r"\.(?:xml|csv)\b", qn)
+    names_file = (re.search(r"\.(?:xml|csv|json)\b", qn)
                   or re.search(r"\b(?:that|this|the|uploaded|received)\s+"
                                r"(?:data\s+)?file\b", qn))
     if names_file and re.search(r"\b(?:what(?:'s| is)?\s+in|contents?|show|"
                                 r"open|read|summar|tell me about)\b", qn):
-        return _data_summary(name, record_tag, rows, fields)
+        return _data_summary(name, record_tag, rows, fields), False, None
     return None
 
 
@@ -1307,11 +1750,10 @@ def _export_format(body):
 
 def _export_amount(row, fields):
     """Order value when the file has quantity and price, else the price."""
-    qty = _field_name(fields, "quantity", "qty", "units", "count")
-    price = _field_name(fields, "unit_price", "unit price", "price", "amount")
+    qty, price, price_is_unit = _value_fields(fields)
     a = _number(row.get(qty)) if qty else None
     b = _number(row.get(price)) if price else None
-    if a is not None and b is not None:
+    if price_is_unit and a is not None and b is not None:
         return a * b
     return b
 
@@ -1964,7 +2406,7 @@ class DocsMixin:
                               % name}
         if os.path.splitext(name)[1].lower() in DOCS_DATA_EXT:
             try:
-                root, record_tag, rows, fields = _data_records(path)
+                root, record_tag, rows, fields, issues = _data_records(path)
             except Exception as e:
                 what = ("is not well-formed XML"
                         if os.path.splitext(name)[1].lower() == ".xml"
@@ -1977,6 +2419,8 @@ class DocsMixin:
                 value = _xml_summary(name, root, record_tag, rows, fields)
             else:
                 value = _data_summary(name, record_tag, rows, fields)
+            if issues:
+                value += "\n\nData quality: " + " ".join(issues)
             self._docs_last_data = {"name": name, "records": len(rows),
                                     "fields": fields,
                                     "record_tag": record_tag,
@@ -2107,11 +2551,17 @@ class DocsMixin:
     def _export_source(self, text, summary=False):
         """Pick the dataset an export names: list, database or data file."""
         low = (text or "").lower()
-        wants_list = bool(re.search(r"\b(?:this|the|last)\s+(?:list|result|"
-                                    r"query|answer)\b|\blist\b", low))
-        wants_db = bool(re.search(r"\b(?:database|table|sql)\b", low))
         last = getattr(self, "_last_list", None) \
             or getattr(self, "_last_export", None)
+        wants_list = bool(re.search(r"\b(?:this|the|last)\s+(?:list|result|"
+                                    r"query|answer)\b|\blist\b", low))
+        if (not wants_list and last and re.search(r"\b(?:that|this)\b", low)
+                and not re.search(r"\b(?:file|data|records?|rows?|"
+                                  r"upload\w*)\b", low)):
+            # "export that as CSV" right after a table means the table; a
+            # sentence that names a file or the raw data still means those
+            wants_list = True
+        wants_db = bool(re.search(r"\b(?:database|table|sql)\b", low))
 
         def as_list(exp):
             headers = list(exp.get("headers") or [])
@@ -2130,7 +2580,7 @@ class DocsMixin:
         files = self._docs_data_files()
         if files:
             f = files[0]
-            _root, record_tag, rows, fields = _data_records(f)
+            _root, record_tag, rows, fields, _issues = _data_records(f)
             # the newest upload is the subject even when it holds no rows:
             # falling through here once replayed an older file's rows under a
             # prompt that named the empty one
@@ -2193,7 +2643,8 @@ class DocsMixin:
                 return None   # "download the file from the web": not ours
             return {"status": "abstain", "reason": "no_record", "tool": "docs",
                     "action": "query",
-                    "detail": "nothing to export yet: upload an XML/CSV file, "
+                    "detail": "nothing to export yet: upload an XML, CSV or "
+                              "JSON file, "
                               "connect a database, or ask for a list first"}
         target = None
         if summary:
@@ -2222,7 +2673,9 @@ class DocsMixin:
         if summary:
             title = "%s - summary: %s" % (src["label"], content)
         elif src["kind"] == "list":
-            title = "export of %s" % src["label"]
+            # exporting the previous export must not stack "export of" twice
+            title = "export of %s" % re.sub(r"^export of\s+", "",
+                                           str(src["label"]), flags=re.I)
         else:
             title = "%s - all data" % src["label"]
         payload = {"title": title, "headers": headers,
@@ -2651,7 +3104,8 @@ class DocsMixin:
     def _docs_business_answer(self, text):
         """Answer a business question from the newest uploaded data file.
 
-        Records are parsed back from XML/CSV, every figure is arithmetic over
+        Records are parsed back from XML/CSV/JSON, every figure is arithmetic
+        over
         those records, money is grouped per currency, and the source file is
         cited. A metric the file lacks is a named refusal, so neither the
         databases tool nor the web can answer over data already on file.
@@ -2662,7 +3116,7 @@ class DocsMixin:
         data, errors, empty = [], [], []
         for i, f in enumerate(files):
             try:
-                root, record_tag, rows, fields = _data_records(f)
+                root, record_tag, rows, fields, issues = _data_records(f)
             except Exception as e:
                 if i == 0:
                     # the newest upload is the subject: a broken one is said
@@ -2674,7 +3128,7 @@ class DocsMixin:
                 errors.append("%s: %s" % (os.path.basename(f), e))
                 continue
             if rows:
-                data.append((f, record_tag, rows, fields))
+                data.append((f, record_tag, rows, fields, issues))
             else:
                 if i == 0:
                     return {"status": "abstain", "reason": "no_record",
@@ -2695,23 +3149,79 @@ class DocsMixin:
                         "detail": "%s holds no records, so there is nothing "
                                   "to answer from." % empty[0]}
             return None
-        for f, record_tag, rows, fields in data:
-            block = _business_block(os.path.basename(f), record_tag, rows,
-                                    fields, text)
-            if block is not None:
-                self._docs_last_data = {"name": os.path.basename(f),
-                                        "records": len(rows),
-                                        "fields": fields,
-                                        "record_tag": record_tag,
-                                        "value": block}
-                out = {"status": "done", "tool": "docs", "action": "query",
-                       "value": block}
-                if _CITE_ASK_RE.search(text or ""):
-                    # the answer already carries the source line; the field
-                    # is for the UI's citation card, and the renderer does
-                    # not repeat a source the text already names
-                    out["source"] = os.path.basename(f)
-                return out
+        return self._business_from_data(data, text)
+
+    def _business_answer_out(self, name, rows, fields, record_tag, text,
+                             block, source_cited, question=""):
+        """Record the last data answer and shape the tool response."""
+        self._docs_last_data = {"name": name, "records": len(rows),
+                                "fields": fields,
+                                "record_tag": record_tag,
+                                "value": text, "question": question}
+        if block is not None:
+            # "export that as CSV" after a computed table means that table,
+            # not every raw row of the file it was read from
+            self._last_list = {"title": block.get("title") or "last answer",
+                               "headers": list(block.get("headers") or []),
+                               "rows": [list(r) for r in block.get("rows")
+                                        or []],
+                               "summary": True}
+        out = {"status": "done", "tool": "docs", "action": "query",
+               "value": text}
+        if source_cited:
+            # the answer already carries the source line; the field is for
+            # the UI's citation card, and the renderer does not repeat a
+            # source the text already names
+            out["source"] = name
+        return out
+
+    def _business_from_data(self, data, text):
+        """Answer from any of the parsed data files, newest first.
+
+        The newest upload is the subject, so its refusal is kept as the
+        answer of last resort - but it never preempts a figure an older file
+        can compute (a customers list arriving after the orders must not
+        turn "total sales" into a refusal). When no single file holds both
+        sides of the question, files that share a key are joined and the
+        merged records are tried before giving up.
+        """
+        refusal = None
+        for i, (f, record_tag, rows, fields, issues) in enumerate(data):
+            got = _business_block(os.path.basename(f), record_tag, rows,
+                                  fields, text)
+            if got is None:
+                continue
+            body, refused, block = got
+            if issues:
+                body += "\n\nData quality: " + " ".join(issues)
+            if refused:
+                if refusal is None:
+                    refusal = body
+                continue
+            if i:
+                # the answer comes from an older file than the newest
+                # upload: say which one, never let it pass as the new one
+                body += "\n\n" + _cite_line(os.path.basename(f), len(rows),
+                                            _record_noun(record_tag,
+                                                         len(rows)))
+            return self._business_answer_out(
+                os.path.basename(f), rows, fields, record_tag, body, block,
+                bool(_CITE_ASK_RE.search(text or "")) or bool(i),
+                question=text)
+        for label, f, record_tag, rows, fields in _join_candidates(data):
+            got = _business_block(label, record_tag, rows, fields, text)
+            if got is None:
+                continue
+            body, refused, block = got
+            if refused:
+                continue
+            return self._business_answer_out(
+                label, rows, fields, record_tag, body, block, True,
+                question=text)
+        if refusal is not None:
+            f = data[0][0]
+            return {"status": "done", "tool": "docs", "action": "query",
+                    "value": refusal, "source": os.path.basename(f)}
         return None
 
     def _docs_citation_answer(self, text):
@@ -2752,18 +3262,53 @@ class DocsMixin:
             # citation question is answered from the last data answer here;
             # a question that also asks for figures goes through the
             # business block below, which appends the source when asked
+            follow = self._business_followup(text)
+            if follow is not None:
+                return self._docs_business_answer(follow)
             return self._docs_citation_answer(text)
         if _ledger_spend_owns(text):
             # the record layer owns the owner's own spending, even when a
             # data file is loaded; the file still answers questions about
             # itself (sales, orders, averages)
             return None
+        # "compare" and "analysis" are research words, but a comparison of
+        # the loaded data is business work: only a remainder that still reads
+        # as research ("latest news") sends the turn to that lane.
+        analysis = re.sub(r"\b(?:compare|comparison|analys[ey]|analysing)\b",
+                          " ", text or "", flags=re.I)
         if (_docs_non_doc_intent(text)
-                and not re.search(r"\.(?:xml|csv)\b", text or "", re.I)):
+                and not re.search(r"\.(?:xml|csv|json)\b", text or "", re.I)
+                and _docs_non_doc_intent(analysis)):
             return None   # code/research lane owns the turn
         if self.docs is None:
             self._docs_reload()
         return self._docs_business_answer(text)
+
+    def _business_followup(self, text):
+        """A short follow-up rewritten onto the last business question.
+
+        "and in EUR?", "now by region" and "top products?" carry no business
+        noun of their own, so the previous question supplies the metric.
+        None means the sentence does not lean on the last answer.
+        """
+        last = getattr(self, "_docs_last_data", None) or {}
+        prev = last.get("question") or ""
+        if not prev:
+            return None
+        t = (text or "").strip().rstrip("?.!").strip().lower()
+        lead = r"^(?:and\s+|now\s+|also\s+|what\s+about\s+|what\s+of\s+)*"
+        m = re.match(lead + r"(?:in|to)\s+(.+)$", t)
+        if m and _conversion_target("in " + m.group(1)):
+            base = re.sub(r"\b(?:in|to)\s+[a-z$\u20ac\u00a3\u00a5]{1,12}"
+                          r"(?:\s+[a-z]+){0,2}\s*$", "", prev, flags=re.I)
+            return ("%s in %s" % (base, m.group(1))).strip()
+        m = re.match(lead + r"(?:by|per|grouped\s+by|for\s+each)\s+(.+)$", t)
+        if m:
+            return "%s by %s" % (prev, m.group(1))
+        m = re.match(lead + r"(?:the\s+)?(top|best|highest)\s+(.+)$", t)
+        if m:
+            return "%s %s" % (m.group(1), m.group(2))
+        return None
 
     def _docs_numeric_answer(self, text):
         """Answer an average question from a structured file in the archive.

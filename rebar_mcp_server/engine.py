@@ -750,7 +750,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         self._last_list = None     # last plain record list an export can replay
         self._docs_note = None  # last docs abstain reason, for the no_tool note
         self._docs_last = None  # last docs-answered question, for depth follow-ups
-        self._docs_last_data = None  # source of the last XML/CSV data answer
+        self._docs_last_data = None  # source of the last XML/CSV/JSON answer
         self._docs_topic = None  # bare subject of that question, for "diagram it"
         self.docs_cta = None    # pending ask-back topic ("Want to know about X?")
         self._in_fallback = False  # intent-decoder replay guard (no recursion)
