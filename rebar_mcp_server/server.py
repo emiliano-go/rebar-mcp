@@ -19,6 +19,7 @@ Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
 import argparse
 import json
 import os
+import re
 import sys
 import uuid
 
@@ -36,6 +37,17 @@ SERVER_VERSION = "3.0.0"
 _SESSIONS = {}
 _ORDER = []
 _MAX_SESSIONS = 256
+
+# One request line is read into memory before it is parsed, so a client that
+# sends an unbounded line must not be able to take the process's RSS with it.
+# Far above a real tool call (a document upload is the largest thing a client
+# sends), and overridable for a deployment that ships bigger payloads.
+MAX_LINE = int(os.environ.get("REBAR_MCP_MAX_LINE", str(16 * 1024 * 1024)))
+# JSON depth a request may use. The engine's payloads are shallow (a call is
+# an object of scalars and a few lists); this only exists so a hostile body
+# cannot overflow the recursive walk and the serialiser that echo it.
+MAX_DEPTH = 64
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 
 def _registry():
@@ -296,11 +308,89 @@ def _records():
 
 # --- protocol ---------------------------------------------------------------
 
+def _wire_safe(value):
+    """A JSON value whose every string can be written to the UTF-8 wire.
+
+    json.loads combines a valid surrogate pair but keeps an unpaired one as a
+    lone surrogate (JSON syntax allows any \\uXXXX escape). Writing that back
+    to stdout raised UnicodeEncodeError and ended the server, so one malformed
+    request could kill every session. Replacing it with U+FFFD keeps the
+    request answerable and the wire valid; the process surviving is the point.
+
+    Iterative because the value it guards is attacker-shaped: a recursive
+    rewrite would overflow on the same deep request it is meant to survive.
+    """
+    if isinstance(value, str):
+        return _SURROGATE_RE.sub("\ufffd", value)
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    root = [None]
+    stack = [(value, root, 0)]
+    while stack:
+        item, parent, key = stack.pop()
+        if isinstance(item, str):
+            parent[key] = _SURROGATE_RE.sub("\ufffd", item)
+        elif isinstance(item, dict):
+            out = {}
+            parent[key] = out
+            for k, v in item.items():
+                k2 = _SURROGATE_RE.sub("\ufffd", k) if isinstance(k, str) else k
+                out[k2] = None
+                stack.append((v, out, k2))
+        elif isinstance(item, (list, tuple)):
+            out = [None] * len(item)
+            parent[key] = out
+            for i, v in enumerate(item):
+                stack.append((v, out, i))
+        else:
+            parent[key] = item
+    return root[0]
+
+
+def _reject_constant(name):
+    """Refuse NaN/Infinity: Python's json accepts them, JSON-RPC does not."""
+    raise ValueError("invalid JSON constant %s" % name)
+
+
+def _too_deep(value, max_depth=MAX_DEPTH):
+    """Whether this JSON value nests deeper than the protocol allows."""
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            return True
+        if isinstance(item, dict):
+            for k, v in item.items():
+                stack.append((k, depth + 1))
+                stack.append((v, depth + 1))
+        elif isinstance(item, (list, tuple)):
+            for v in item:
+                stack.append((v, depth + 1))
+    return False
+
+
 def dispatch(req, default_registry=None):
     """One JSON-RPC request in, one response out (None for a notification)."""
+    if not isinstance(req, dict):
+        # JSON-RPC batches are arrays. MCP's 2025-06-18 revision has no
+        # batching, and the old code indexed the array with .get and died.
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600,
+                          "message": "invalid request: expected a JSON object"}}
+    # A lone surrogate cannot be encoded as UTF-8 anywhere downstream (the
+    # engine's archives included), and a very deep value overflows the
+    # serialiser that echoes it; both are normalised once, at the door.
+    if _too_deep(req):
+        return {"jsonrpc": "2.0", "id": req.get("id"),
+                "error": {"code": -32600,
+                          "message": "invalid request: nested more than %d "
+                                     "levels deep" % MAX_DEPTH}}
+    req = _wire_safe(req)
     method = req.get("method")
     rid = req.get("id")
-    params = req.get("params") or {}
+    params = req.get("params")
+    if params is None:
+        params = {}
 
     def ok(result):
         return {"jsonrpc": "2.0", "id": rid, "result": result}
@@ -308,6 +398,11 @@ def dispatch(req, default_registry=None):
     def err(code, msg):
         return {"jsonrpc": "2.0", "id": rid,
                 "error": {"code": code, "message": msg}}
+
+    if not isinstance(method, str) or not method:
+        return err(-32600, "invalid request: method must be a string")
+    if not isinstance(params, dict):
+        return err(-32602, "invalid params: expected an object")
 
     if method == "initialize":
         return ok({"protocolVersion": PROTOCOL,
@@ -347,22 +442,64 @@ def dispatch(req, default_registry=None):
 def serve(stdin=None, stdout=None):
     src = stdin or sys.stdin
     dst = stdout or sys.stdout
-    for line in src:
+
+    def write(obj):
+        dst.write(json.dumps(_wire_safe(obj), ensure_ascii=False,
+                             default=str) + "\n")
+        dst.flush()
+
+    while True:
+        try:
+            line = src.readline(MAX_LINE + 1)
+        except UnicodeDecodeError:
+            # An invalid UTF-8 line cannot be a request; the stream is in text
+            # mode and may not resynchronise, so say so and stop reading it.
+            write({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32700,
+                             "message": "parse error: input is not UTF-8"}})
+            return
+        if not line:
+            return
+        if len(line) > MAX_LINE:
+            # Drop the rest of this line rather than keeping it in memory.
+            while line and not line.endswith("\n"):
+                try:
+                    line = src.readline(MAX_LINE + 1)
+                except UnicodeDecodeError:
+                    line = ""
+            write({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32600,
+                             "message": "request line longer than %d "
+                                        "characters" % MAX_LINE}})
+            continue
         line = line.strip()
         if not line:
             continue
         try:
-            req = json.loads(line)
+            req = json.loads(line, parse_constant=_reject_constant)
         except ValueError:
-            dst.write(json.dumps({"jsonrpc": "2.0", "id": None,
-                                  "error": {"code": -32700,
-                                            "message": "parse error"}}) + "\n")
-            dst.flush()
+            write({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32700, "message": "parse error"}})
             continue
-        res = dispatch(req)
-        if res is not None:
-            dst.write(json.dumps(res, ensure_ascii=False, default=str) + "\n")
-            dst.flush()
+        try:
+            res = dispatch(req)
+        except Exception as exc:  # noqa: BLE001 - one request never ends the server
+            res = {"jsonrpc": "2.0",
+                   "id": req.get("id") if isinstance(req, dict) else None,
+                   "error": {"code": -32603,
+                             "message": "internal error: %s"
+                                        % type(exc).__name__}}
+        if res is None:
+            continue
+        # A notification is a *valid* request without an id: it never gets an
+        # answer. An object with no method at all is an invalid request, and
+        # JSON-RPC answers those with id null even though no id was sent.
+        notification = (isinstance(req, dict) and "id" not in req
+                        and isinstance(req.get("method"), str)
+                        and bool(req.get("method")))
+        if notification:
+            continue
+        write(res)
 
 
 def _selftest():
@@ -401,6 +538,13 @@ def main(argv=None):
     # stdout is the wire: anything the engine prints goes to stderr instead
     proto = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
+    # A byte that is not UTF-8 is a client bug, not a reason to end the
+    # session: decode it to U+FFFD so the line fails as a JSON parse error and
+    # the next line is still served.
+    try:
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
     serve(stdout=proto)
     return 0
 
