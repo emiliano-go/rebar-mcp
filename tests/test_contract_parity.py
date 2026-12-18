@@ -58,10 +58,30 @@ gate("served number bank covers the rules layer's numbers", not missing, missing
 
 # A file the docs reader accepts must also be a file the scanner walks.
 from tools.docs_layer import DOCS_DOC_EXT  # noqa: E402
-from tools.multisource import EXTS  # noqa: E402
+from tools.multisource import EXTS, REL_COLS  # noqa: E402
 
 unscanned = sorted(DOCS_DOC_EXT - EXTS)
 gate("multisource scans every format docs reads", not unscanned, unscanned)
+
+# The shared lexicon owns the lists; the readers keep the same objects.
+from tools import lexicon, plan_layer, research_cmd  # noqa: E402
+
+gate("docs reads the shared document formats",
+     DOCS_DOC_EXT is lexicon.DOC_EXT)
+gate("scanner walks the shared scan formats", EXTS is lexicon.SCAN_EXT)
+gate("relation columns are the canonical relation map",
+     tuple(REL_COLS) == tuple(lexicon.RELATION_CANONICAL))
+gate("plan numbers come from the lexicon",
+     plan_layer.PLAN_NUM is lexicon.NUMBER_WORD_VALUES)
+gate("research counts extend the lexicon with articles",
+     research_cmd._COUNT_WORD_VALUES ==
+     dict(lexicon.NUMBER_WORD_VALUES, a=1, an=1))
+
+# The showcase seed may cover only some tools, but never an unknown one.
+from tools.showcase_fixture import FIXTURE  # noqa: E402
+
+stray = sorted(set(FIXTURE) - {t["name"] for t in registry["tools"]})
+gate("showcase fixture names only served tools", not stray, stray)
 
 print("CONTRACT-PARITY-%s" % ("OK" if not fails else "FAILED"))
 sys.exit(1 if fails else 0)

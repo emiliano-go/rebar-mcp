@@ -8,12 +8,12 @@ import sys
 from core_py.shared import (CREATE_VERBS, DELETE_VERBS, EDIT_VERBS, QUERY_VERBS,
                      QUESTION_SHAPE, RE_ISO, RE_TIME, _cond_writes,
                      _verb_hit)
+from tools.lexicon import NUMBER_WORD_ALT, NUMBER_WORD_VALUES
 
 # to the next step's text (pronoun substitution + date-offset arithmetic)
 # - it never acts on its own, and an unresolvable reference becomes a
 # specific question, never a guess.
-PLAN_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+PLAN_NUM = NUMBER_WORD_VALUES
 PLAN_SPLIT_RE = re.compile(
     r"\s*(\.\s+|\?\s+|!\s+|,\s*then\s+|\bthen\b|\bafter that\b)\s*",
     re.I)
@@ -34,8 +34,8 @@ from core_py.shared_words import COND_STOP, COND_TAIL_RE, PLAN_CMD  # noqa: F401
 # carrying one stays a single hostile request and abstains inertly
 # (holes P13) instead of shape-shifting into plan steps.
 PLAN_OFFSET_RE = re.compile(
-    r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
-    r"(days?|weeks?)\s+(before|after)\s+(.+)$", re.I)
+    r"\b(\d+|%s)\s+(days?|weeks?)\s+(before|after)\s+(.+)$" % NUMBER_WORD_ALT,
+    re.I)
 PLAN_PRONOUN_RE = re.compile(r"\b(?:that date|that day|that time|it|that)\b",
                              re.I)
 

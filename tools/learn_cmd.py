@@ -928,9 +928,11 @@ class LearnCmdMixin:
         # relation synonyms fold to one canonical edge name, both when
         # the fact is stored and when the question asks ("vendor" taught,
         # "provider" asked must still resolve)
-        rel_norm = {"vendor": "provider", "supplier": "provider",
-                    "seller": "provider", "owner": "parent",
-                    "parent company": "parent"}
+        try:
+            from tools.multisource import RELATION_CANONICAL as rel_norm
+        except Exception:
+            from multisource import RELATION_CANONICAL as rel_norm
+        rel_norm = dict(rel_norm, **{"parent company": "parent"})
 
         def _rel(w):
             w = w.strip().lower()
