@@ -2401,6 +2401,24 @@ def _convert_summary(headers, rows, target):
     return headers, out
 
 
+def _canonical_answer(text):
+    """The consumer's answer surface, or the text unchanged if unavailable.
+
+    The renderer lives in the rules layer (core_py/answer_render.py): it
+    knows what an answer looks like and nothing about this tool.  The import
+    stays local so a tool server without an organ checkout still answers
+    from its records.
+    """
+    try:
+        from core_py.answer_render import canonical_answer
+    except Exception:
+        try:
+            from answer_render import canonical_answer
+        except Exception:
+            return text
+    return canonical_answer(text)
+
+
 class DocsMixin:
     def _docs_manifest_path(self):
         return os.path.join(self.data, "docs_manifest.json")
@@ -4194,15 +4212,23 @@ class DocsMixin:
             else:
                 # a follow-up ("yes") resolves to this question
                 self.docs_cta = cta
+        # THE ANSWER BOUNDARY.  Everything below composes onto the answer:
+        # a summary refusal, the knowledge join.  Render the consumer's
+        # value canonically first, so an annotation can never become part of
+        # the answer it annotates.  The CTA was read above, while it was
+        # still in the value.
+        value = _canonical_answer(value)
+        note = None
         if want_note:
-            value += ("\n\n*(I don't write summaries - this is the grounded "
-                      "extract from the archive.)*")
+            note = ("I don't write summaries - this is the grounded "
+                    "extract from the archive.")
         # the knowledge join: what the user personally put on record rides
-        # along with the document answer, cited - never mixed into it
+        # along with the document answer, cited - never mixed into it.  It
+        # is an annotation, so it travels in `note`, not in `value`.
         try:
             join = self._docs_join(q, value)
             if join:
-                value += "\n\n" + join
+                note = join if not note else note + "\n" + join
         except Exception as e:
             sys.stderr.write("rebar docs join failed: %s\n" % e)
         # keep the passages this answer was built from, exactly as retrieved:
@@ -4224,7 +4250,8 @@ class DocsMixin:
         except Exception:
             pass
         out = {"status": "done" if status == "answer" else "conflict",
-               "tool": "docs", "action": "query", "value": value, "source": src}
+               "tool": "docs", "action": "query", "value": value,
+               "source": src}
         # exact retrieved passage(s) behind the citation: the organ hit keeps
         # doc_id/version/start/end/section and the section text, so a verifier
         # reads the real source instead of reconstructing it from the folder.
@@ -4232,6 +4259,8 @@ class DocsMixin:
         if _evidence:
             out["source_text"] = _evidence[0]["text"]
             out["evidence"] = _evidence
+        if note:
+            out["note"] = note
         return out
 
     def _docs_fallback(self, q, ce):
