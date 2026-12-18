@@ -17,9 +17,13 @@ Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
     python -m rebar_mcp_server.server --selftest # one record round trip
 """
 import argparse
+import hmac
 import json
 import os
+import re
+import secrets
 import sys
+import tempfile
 import uuid
 
 from . import paths as _paths
@@ -36,6 +40,103 @@ SERVER_VERSION = "3.0.0"
 _SESSIONS = {}
 _ORDER = []
 _MAX_SESSIONS = 256
+
+
+def _flag(name):
+    return os.environ.get(name, "").strip().lower() not in ("", "0", "false", "no")
+
+
+# Strict mode is what the rebar engine's own MCP client turns on: a session is
+# then a capability (unguessable id + token), opened by the process that holds
+# the caller token, in a workspace this server was configured to serve. The
+# defaults stay permissive for a lone local caller that spawned the server
+# itself (tests, `--selftest`, a single-user tool run).
+STRICT = _flag("REBAR_MCP_STRICT")
+CALLER_TOKEN = os.environ.get("REBAR_MCP_CALLER_TOKEN", "")
+_USER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
+
+
+def _allowed_roots():
+    """Data roots a strict session may open, from the process's own config."""
+    roots = []
+    for name in ("REBAR_DATA_ROOT", "REBAR_TOOL_DATA"):
+        value = os.environ.get(name)
+        if value:
+            roots.append(value)
+    roots.append(_paths.data_root())
+    # Scratch workspaces (a test, a bench) are normal local use; the layout
+    # check below still keeps one user out of another's users/<name> tree.
+    roots.append(tempfile.gettempdir())
+    extra = os.environ.get("REBAR_MCP_ALLOWED_ROOTS", "")
+    roots.extend(part for part in extra.split(os.pathsep) if part)
+    out = []
+    for root in roots:
+        real = os.path.realpath(os.path.abspath(root))
+        if real not in out:
+            out.append(real)
+    return out
+
+
+def _inside(path, roots):
+    real = os.path.realpath(os.path.abspath(path))
+    for root in roots:
+        try:
+            if os.path.commonpath([real, root]) == root:
+                return real
+        except ValueError:
+            continue
+    return None
+
+
+def _check_caller(caller_token):
+    """Whether the caller proved it is the process this server was started by."""
+    if not CALLER_TOKEN:
+        return True
+    given = caller_token if isinstance(caller_token, str) else ""
+    try:
+        return hmac.compare_digest(given, CALLER_TOKEN)
+    except TypeError:
+        return False
+
+
+def _check_open(cfg):
+    """Validate one session's workspace before a controller is built for it."""
+    user = cfg.get("user") or "default"
+    if not isinstance(user, str) or not _USER_NAME.match(user) or user in (".", ".."):
+        raise ValueError("user must be a plain workspace name")
+    allowed_users = {part for part in os.environ.get(
+        "REBAR_MCP_ALLOWED_USERS", "").split(",") if part}
+    if allowed_users and user not in allowed_users:
+        raise ValueError("user %r is not served by this process" % user)
+    data = cfg.get("data")
+    if data is not None:
+        if not isinstance(data, str) or not data:
+            raise ValueError("data must be a directory path")
+        roots = _allowed_roots()
+        real = _inside(data, roots)
+        if real is None:
+            raise ValueError(
+                "data root is outside the roots this process serves")
+        # The multi-user layout is <root>/users/<name>: a session may not name
+        # one user and open another's directory.
+        parent = os.path.dirname(real)
+        if os.path.basename(parent) == "users" \
+                and os.path.basename(real) != user:
+            raise ValueError(
+                "data root belongs to another user than the session names")
+    reg_file = cfg.get("registry_file")
+    if reg_file:
+        if not isinstance(reg_file, str):
+            raise ValueError("registry_file must be a path")
+        allowed = (os.environ.get("REBAR_MCP_ALLOWED_REGISTRY", "")
+                   .split(os.pathsep))
+        startup = _STARTUP_REGISTRY or os.path.realpath(os.path.abspath(
+            os.environ.get("REBAR_REGISTRY_FILE") or _paths.registry_path()))
+        target = os.path.realpath(os.path.abspath(reg_file))
+        if target != os.path.realpath(startup) and target not in {
+                os.path.realpath(p) for p in allowed if p}:
+            raise ValueError(
+                "registry_file is not this process's registry")
 # One JSON-RPC message is one line; a client that never sends a newline must
 # not be able to make the server hold an unbounded string.
 MAX_REQUEST_LINE = 8 * 1024 * 1024
@@ -96,14 +197,16 @@ def _controller(cfg):
 
 
 def _open(cfg):
+    if STRICT:
+        _check_open(cfg)
     ctl = _controller(cfg or {})
     sid = uuid.uuid4().hex
-    _SESSIONS[sid] = ctl
+    _SESSIONS[sid] = {"ctl": ctl, "token": secrets.token_urlsafe(32)}
     _ORDER.append(sid)
     while len(_ORDER) > _MAX_SESSIONS:
         old = _ORDER.pop(0)
         _SESSIONS.pop(old, None)
-    return sid
+    return {"session": sid, "session_token": _SESSIONS[sid]["token"]}
 
 
 _DEFAULT = {}
@@ -124,15 +227,18 @@ def _default_is_ambiguous():
     agrees with the default and the fallback stays exactly as it was.
     """
     default_root = os.path.abspath(_paths.data_root())
-    for ctl in list(_SESSIONS.values()):
+    for record in list(_SESSIONS.values()):
+        ctl = record["ctl"]
         if (getattr(ctl, "user", "default") != "default"
                 or _workspace_root(ctl) != default_root):
             return True
     return False
 
 
-def _session(sid):
+def _session(sid, token=None):
     if sid is None:
+        if STRICT:
+            raise KeyError("a session is required")
         if _default_is_ambiguous():
             raise KeyError(
                 "no session given: this server holds sessions for other "
@@ -140,10 +246,24 @@ def _session(sid):
         if "ctl" not in _DEFAULT:
             _DEFAULT["ctl"] = _controller({})
         return _DEFAULT["ctl"]
-    ctl = _SESSIONS.get(sid)
-    if ctl is None:
+    record = _SESSIONS.get(sid) if isinstance(sid, str) else None
+    if record is None:
         raise KeyError("unknown session %r (it was closed or evicted)" % sid)
-    return ctl
+    expected = record.get("token")
+    given = token if isinstance(token, str) else ""
+    if expected and STRICT:
+        try:
+            ok = hmac.compare_digest(given, expected)
+        except TypeError:
+            ok = False
+        if not ok:
+            raise KeyError("unknown session %r (it was closed or evicted)" % sid)
+    return record["ctl"]
+
+
+def _session_arg(args):
+    """The controller a tool call names, with its capability token."""
+    return _session(args.get("session"), args.get("session_token"))
 
 
 def _jsonable(value):
@@ -165,8 +285,9 @@ def _result(value):
 # --- the engine surface -----------------------------------------------------
 
 def tool_handle(args):
-    ctl = _session(args.get("session"))
-    kw = {k: v for k, v in args.items() if k not in ("text", "session")}
+    ctl = _session_arg(args)
+    kw = {k: v for k, v in args.items()
+          if k not in ("text", "session", "session_token")}
     files = kw.get("files")
     if files is not None:
         kw["files"] = [(f[0], f[1]) if isinstance(f, (list, tuple)) else f
@@ -175,32 +296,70 @@ def tool_handle(args):
 
 
 def tool_open(args):
-    return {"session": _open(args)}
+    if not _check_caller(args.get("caller_token")):
+        raise ValueError("this server was not started by the caller")
+    return _open(args)
 
 
 def tool_close(args):
     sid = args.get("session")
+    _session(sid, args.get("session_token"))
     _SESSIONS.pop(sid, None)
     if sid in _ORDER:
         _ORDER.remove(sid)
     return {"closed": sid}
 
 
+# In strict mode the generic engine surface is an allowlist, not "anything
+# getattr finds": a shared caller must not be able to reach process-global
+# state or another workspace through a method name. The lists are the names
+# the rebar engine actually uses; a deployment extends them with the env
+# variables instead of opening the whole class.
+_METHOD_ALLOW = frozenset({
+    "handle", "route", "do_create", "do_edit", "do_delete", "record_turn",
+    "forget_learning", "reconcile_goal", "run_due_jobs", "ensure_record_hook",
+    "capabilities", "pending", "get", "stats", "recent_rows", "feed",
+    "resolve_referent", "subject_from_result", "compact_preamble",
+    "merge_turns", "ex_date", "ex_time", "_load", "_save", "_read",
+    "_mark_write", "_settings_load", "_settings_save", "_settings_path", "_learn_get",
+    "_turn_scope", "_auto_web", "_mcp_host", "_mcp_host_delta", "_mcp_plan",
+    "_authorize", "_host_execute", "_result_text",
+})
+_ATTR_ALLOW = frozenset({
+    "tools", "user", "data", "docs", "plan", "registry", "REG",
+    "last_route_info", "learned_repairs", "REPAIR_LIMIT", "JOIN_STOP",
+    "DOCS_MAX_FILES", "JOBS_MAX_PER_USER",
+}) | _METHOD_ALLOW
+_CLASS_ALLOW = frozenset({"decision_key"})
+
+
+def _allowed(name, builtin, env_name):
+    if not STRICT:
+        return True
+    extra = {part.strip() for part in os.environ.get(env_name, "").split(",")
+             if part.strip()}
+    return name in builtin or name in extra
+
+
 def tool_call(args):
-    ctl = _session(args.get("session"))
+    ctl = _session_arg(args)
     method = args.get("method")
     if not isinstance(method, str) or not method or method.startswith("__"):
         raise ValueError("method must be a plain name")
+    if not _allowed(method, _METHOD_ALLOW, "REBAR_MCP_METHOD_ALLOW"):
+        raise ValueError("method %r is not on this server's allowlist" % method)
     fn = getattr(ctl, method)
     out = fn(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
     return _result(out)
 
 
 def tool_attr(args):
-    ctl = _session(args.get("session"))
+    ctl = _session_arg(args)
     name = args.get("name")
     if not isinstance(name, str) or not name or name.startswith("__"):
         raise ValueError("name must be a plain attribute")
+    if not _allowed(name, _ATTR_ALLOW, "REBAR_MCP_ATTR_ALLOW"):
+        raise ValueError("attribute %r is not on this server's allowlist" % name)
     value = getattr(ctl, name)
     if callable(value):
         return {"kind": "method"}
@@ -208,10 +367,12 @@ def tool_attr(args):
 
 
 def tool_class(args):
-    ctl = _session(args.get("session"))
+    ctl = _session_arg(args)
     name = args.get("name")
     if not isinstance(name, str) or not name or name.startswith("__"):
         raise ValueError("name must be a plain class attribute")
+    if not _allowed(name, _CLASS_ALLOW, "REBAR_MCP_CLASS_ALLOW"):
+        raise ValueError("class attribute %r is not on this server's allowlist" % name)
     value = getattr(type(ctl), name)
     if callable(value):
         value = value(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
@@ -219,7 +380,7 @@ def tool_class(args):
 
 
 def tool_list_tools(args):
-    ctl = _session(args.get("session"))
+    ctl = _session_arg(args)
     return {"tools": _result(getattr(ctl, "tools", {}))}
 
 
@@ -246,6 +407,8 @@ _ENGINE_TOOLS = [
             "properties": {
                 "text": {"type": "string", "description": "the user's message"},
                 "session": {"type": "string", "description": "an open session"},
+                "session_token": {"type": "string",
+                                  "description": "the capability returned when the session opened"},
                 "files": {"type": "array", "items": {"type": "array",
                                                      "items": {"type": "string"}},
                            "description": "[[name, path], ...] uploaded files"},
@@ -269,6 +432,8 @@ _ENGINE_TOOLS = [
                 "registry_file": {"type": "string",
                                   "description": "path to a registry file"},
                 "policy": {"type": "object"},
+                "caller_token": {"type": "string",
+                                 "description": "the token this server was started with"},
             },
         },
     },
@@ -276,7 +441,8 @@ _ENGINE_TOOLS = [
         "name": "rebar_close_session",
         "description": "Close an engine session opened with rebar_open_session.",
         "inputSchema": {"type": "object", "properties": {
-            "session": {"type": "string"}}, "required": ["session"]},
+            "session": {"type": "string"},
+            "session_token": {"type": "string"}}, "required": ["session"]},
     },
     {
         "name": "rebar_engine_call",
@@ -287,6 +453,7 @@ _ENGINE_TOOLS = [
             "type": "object",
             "properties": {
                 "session": {"type": "string"},
+                "session_token": {"type": "string"},
                 "method": {"type": "string"},
                 "args": {"type": "array"},
                 "kwargs": {"type": "object"},
@@ -301,6 +468,7 @@ _ENGINE_TOOLS = [
                         "{kind: method} for a callable."),
         "inputSchema": {"type": "object", "properties": {
             "session": {"type": "string"},
+            "session_token": {"type": "string"},
             "name": {"type": "string"}}, "required": ["name"]},
     },
     {
@@ -308,6 +476,7 @@ _ENGINE_TOOLS = [
         "description": "Read or call one class-level engine attribute.",
         "inputSchema": {"type": "object", "properties": {
             "session": {"type": "string"},
+            "session_token": {"type": "string"},
             "name": {"type": "string"},
             "args": {"type": "array"},
             "kwargs": {"type": "object"}}, "required": ["name"]},
@@ -316,7 +485,8 @@ _ENGINE_TOOLS = [
         "name": "rebar_list_tools",
         "description": "The registered record tools with keywords and nouns.",
         "inputSchema": {"type": "object", "properties": {
-            "session": {"type": "string"}}},
+            "session": {"type": "string"},
+            "session_token": {"type": "string"}}},
     },
 ]
 
@@ -400,8 +570,10 @@ def dispatch(req, default_registry=None):
                                             default=str)}],
                            "structuredContent": result,
                            "isError": False})
-            ctl = _session(args.get("session"))
-            return ok(_records().call(ctl, name, args))
+            ctl = _session_arg(args)
+            call_args = {k: v for k, v in args.items()
+                         if k not in ("session", "session_token")}
+            return ok(_records().call(ctl, name, call_args))
         except Exception as exc:  # noqa: BLE001 - the wire never carries a traceback
             return ok({"content": [{"type": "text", "text": str(exc)}],
                        "isError": True})
