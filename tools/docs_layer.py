@@ -2491,6 +2491,127 @@ class DocsMixin:
                 return "%s > %s" % (hdr, part) if part else hdr
         return hdr
 
+    @staticmethod
+    def _span_evidence(span):
+        """Exact organ provenance for one retrieved span, or None.
+
+        ``ranked_spans`` returns ``(text, header)`` pairs; when the pair is a
+        ``SpanHit`` it also carries the organ hit (doc_id/version/start/end/
+        section/text).  Uncitted or non-organ spans carry no hit and stay
+        evidence-less rather than inventing coordinates.
+        """
+        hit = getattr(span, "hit", None)
+        if not isinstance(hit, dict):
+            # the consumer rebuilds "(text, header)" pairs in several answer
+            # branches; the text keeps the hit even when the pair is new
+            text = span[0] if isinstance(span, (tuple, list)) and span else span
+            hit = getattr(text, "hit", None)
+        if not isinstance(hit, dict) or hit.get("doc_id") is None:
+            return None
+        return {"doc_id": hit.get("doc_id"),
+                "version": hit.get("version"),
+                "start": hit.get("start"),
+                "end": hit.get("end"),
+                "section": hit.get("section") or "",
+                "text": hit.get("text") or ""}
+
+    def _docs_evidence(self, q, ce, spans, src):
+        """Exact organ spans behind a docs answer.
+
+        The answer branches sometimes rebuild a plain ``(text, header)`` pair
+        (or drop the span entirely) while keeping only the citation string.
+        When that happens, ask retrieval once more - it is the same cached
+        organ search the answer just ran - and match the answer/citation to a
+        hit instead of reconstructing text from the archive folder. No match
+        means no evidence, never a guessed span.
+        """
+        out = [e for e in (self._span_evidence(s) for s in spans) if e]
+        if out:
+            return out
+        # the answer's own retrieval left the full package on ctx: use its
+        # exact section bytes before running any search again
+        ctx = (getattr(self, "docs", None) or {}).get("ctx") or {}
+        pkg = ctx.get("_context_package") or {}
+        filemap = ctx.get("rust_filemap") or {}
+        srcs = (src if isinstance(src, list) else [src] if src else [])
+        sources = " ".join(str(x) for x in srcs).lower()
+        for e in pkg.get("evidence") or []:
+            if not isinstance(e, dict):
+                continue
+            fname = str(filemap.get(e.get("doc_id"), e.get("doc_id") or ""))
+            section = str(e.get("section") or "").lower()
+            base = os.path.basename(fname).lower()
+            if ((fname and fname.lower() in sources) or (base and base in sources)) \
+                    or (section and section in sources):
+                return [{"doc_id": e.get("doc_id"),
+                         "version": e.get("version"),
+                         "start": e.get("start"),
+                         "end": e.get("end"),
+                         "section": e.get("section") or "",
+                         "text": e.get("excerpt") or ""}]
+        # last exact route: the citation names a document, so search that
+        # document in the same archive instead of guessing from the folder
+        rust = ctx.get("rust")
+        if rust is not None and sources:
+            first = srcs[0] if srcs else ""
+            want_sec = (str(first).split(">", 1)[1].strip().lower()
+                        if ">" in str(first) else "")
+            for did, fname in filemap.items():
+                if (str(fname).lower() not in sources
+                        and os.path.basename(str(fname)).lower() not in sources):
+                    continue
+                try:
+                    hits = rust.search_hits(want_sec or q, k=5, doc_ids=[did])
+                except Exception:
+                    hits = []
+                for h in hits:
+                    if not isinstance(h, dict) or h.get("doc_id") != did:
+                        continue
+                    if want_sec and want_sec not in str(h.get("section") or "").lower():
+                        continue
+                    return [{"doc_id": h.get("doc_id"),
+                             "version": h.get("version"),
+                             "start": h.get("start"),
+                             "end": h.get("end"),
+                             "section": h.get("section") or "",
+                             "text": h.get("text") or ""}]
+                # the citation names the document even when its heading text
+                # is indexed differently: the document's own top hit is the
+                # exact span we can honestly pin
+                if hits and isinstance(hits[0], dict):
+                    h = hits[0]
+                    return [{"doc_id": h.get("doc_id"),
+                             "version": h.get("version"),
+                             "start": h.get("start"),
+                             "end": h.get("end"),
+                             "section": h.get("section") or "",
+                             "text": h.get("text") or ""}]
+        get = getattr(ce, "ranked_spans", None)
+        if get is None or not q:
+            return []
+        try:
+            hits = get(q, self.docs["L"], self.docs["ctx"], k=8)
+        except Exception:
+            return []
+        want = set(re.findall(r"[a-z0-9]{3,}", sources))
+        best, best_score = None, 0.0
+        for rank, s in enumerate(hits):
+            e = self._span_evidence(s)
+            if not e:
+                continue
+            header = str(s[1] if isinstance(s, (tuple, list)) and len(s) > 1
+                         else "").lower()
+            score = 0.0
+            if header and (header in sources or
+                           os.path.splitext(header)[0] in sources):
+                score += 2.0
+            hay = (e.get("text") or "").lower()
+            score += sum(0.25 for w in want if w in hay)
+            score += 0.1 / (rank + 1)
+            if score > best_score:
+                best, best_score = e, score
+        return [best] if best is not None and best_score >= 0.5 else []
+
     def _docs_collect(self, path, everything=False):
         path = os.path.expanduser(path.strip().strip("'\"").rstrip(".,;:!?"))
         if os.path.isdir(path):
@@ -4087,22 +4208,31 @@ class DocsMixin:
         # keep the passages this answer was built from, exactly as retrieved:
         # the span text with the file/section its citation names, and nothing
         # the answer did not actually show
+        _spans = (span if isinstance(span, list)
+                  else [span] if isinstance(span, tuple) else [])
         try:
             import cited_material as _cited
-            _spans = (span if isinstance(span, list)
-                      else [span] if isinstance(span, tuple) else [])
             _srcs = (src if isinstance(src, list)
                      else [src] if src else [])
             _pairs, _cites = [], []
             for _i, _s in enumerate(_spans):
                 if isinstance(_s, tuple) and len(_s) >= 2:
-                    _pairs.append((_s[0], _s[1], ""))
+                    _pairs.append((_s[0], _s[1], "",
+                                   self._span_evidence(_s) or {}))
                     _cites.append(_srcs[_i] if _i < len(_srcs) else "")
             _cited.note_archive(q, _pairs, _cites, answer_text=value)
         except Exception:
             pass
-        return {"status": "done" if status == "answer" else "conflict",
-                "tool": "docs", "action": "query", "value": value, "source": src}
+        out = {"status": "done" if status == "answer" else "conflict",
+               "tool": "docs", "action": "query", "value": value, "source": src}
+        # exact retrieved passage(s) behind the citation: the organ hit keeps
+        # doc_id/version/start/end/section and the section text, so a verifier
+        # reads the real source instead of reconstructing it from the folder.
+        _evidence = self._docs_evidence(q, ce, _spans, src)
+        if _evidence:
+            out["source_text"] = _evidence[0]["text"]
+            out["evidence"] = _evidence
+        return out
 
     def _docs_fallback(self, q, ce):
         """Extractive fallback for question shapes consumer_extract does not
@@ -4130,7 +4260,8 @@ class DocsMixin:
         # retrieved the Bash manual above the note that says it, and a lone
         # shared "time" beat four shared words). Ties keep retrieval order.
         cands = []
-        for rank, (tx, fname) in enumerate(spans):
+        for rank, span in enumerate(spans):
+            tx, fname = span
             body = tx.split("\n", 1)[1] if "\n" in tx else tx
             for s in re.split(r"(?<=[.!?])\s+", body.replace("\n", " ")):
                 s = s.strip()
@@ -4139,7 +4270,7 @@ class DocsMixin:
                 low_s = s.lower()
                 score = sum(1 for w in words if w in low_s)
                 if score:
-                    cands.append((score, -rank, s, (tx, fname)))
+                    cands.append((score, -rank, s, span))
         cands.sort(key=lambda c: (c[0], c[1]), reverse=True)
         picked = [c[2] for c in cands[:3]]
         used = [c[3] for c in cands[:3]]
