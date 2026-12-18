@@ -6,6 +6,8 @@ import re
 import sys
 
 from core_py.shared import BUILTIN_SPECS, _ABSENT, _MODEL_DIR
+from tools.xml_bounds import (XmlBudget, XmlLimitError, XmlLimits,
+                              iterparse_bounded)
 from tools.currency_cmd import (RATE_DATE, RATE_SOURCE, _find_currency,
                                 convert_amount, rate_text)
 
@@ -699,6 +701,94 @@ def _xml_row(el):
     return row
 
 
+def _xml_shape(path, limits, budget):
+    """One streaming pass: root name, direct-child tag counts, root row.
+
+    Returns (root_tag, order, counts, all_leaf, root_row). The pass clears
+    every subtree as soon as it can no longer matter, so a document with a
+    huge non-record branch costs one branch, not the whole tree.
+    """
+    root_tag = ""
+    counts, order = {}, []
+    root_attrs, child_row = {}, {}
+    all_leaf = True
+    direct_has_kids = False
+    depth = 0
+    # keep only the root and the open path: a cleared element left in its
+    # parent's child list is still memory, so ended subtrees are detached
+    for event, elem in iterparse_bounded(path, limits, budget=budget,
+                                        keep=lambda el, d, recs: d <= 1,
+                                        prune=lambda el, d: d > 1):
+        if event == "start":
+            depth += 1
+            if depth == 1:
+                root_tag = _xml_local(elem.tag)
+                root_attrs = dict(elem.attrib)
+            elif depth == 2:
+                direct_has_kids = False
+            elif depth == 3:
+                direct_has_kids = True
+            continue
+        if depth == 2:
+            tag = elem.tag
+            if tag not in counts:
+                counts[tag] = 0
+                order.append(tag)
+            counts[tag] += 1
+            if direct_has_kids or len(elem):
+                all_leaf = False
+            else:
+                child_row[_xml_local(tag)] = (elem.text or "").strip()
+        depth -= 1
+    root_row = {}
+    for key, val in root_attrs.items():
+        val = str(val or "").strip()
+        if val:
+            root_row[_xml_local(key)] = val
+    root_row.update(child_row)
+    return root_tag, order, counts, all_leaf, root_row
+
+
+def _xml_rows(path, record_key, limits, budget):
+    """Second streaming pass: every <record_key> row, in document order.
+
+    A record's end event fires before its ancestors', but ET's
+    root.iter() reported the outer record first: rows are collected with the
+    start-order number of their element and sorted at the end.
+    """
+    pending = []
+    open_records = 0
+    order = 0
+    open_order = []
+    # keep a record's subtree while an outer record still needs to flatten
+    # it; anything else is detached once its end event has been handled
+    for event, elem in iterparse_bounded(
+            path, limits, budget=budget,
+            keep=lambda el, d, recs: recs > 0 or el.tag == record_key,
+            record_tag=record_key,
+            prune=lambda el, d: open_records <= 0):
+        if event == "start":
+            if elem.tag == record_key:
+                open_records += 1
+                order += 1
+                open_order.append(order)
+            continue
+        if elem.tag == record_key:
+            open_records -= 1
+            seq = open_order.pop()
+            row = _xml_row(elem)
+            if row:
+                pending.append((seq, row))
+    pending.sort(key=lambda item: item[0])
+    rows = [row for _seq, row in pending]
+    fields = []
+    for row in rows:
+        for key in row:
+            if key not in fields:
+                fields.append(key)
+    return rows, fields
+
+
 def _xml_records(path):
     """-> (root, record_tag, rows, fields) for an XML data file.
 
@@ -709,33 +799,25 @@ def _xml_records(path):
     attributes count as fields, and a root whose children are all leaves is
     itself the one record. Raises on malformed XML: the caller reports that
     instead of pretending the file held no records.
+
+    The document is read with bounded streaming (tools/xml_bounds): size,
+    depth, element count, entity expansion and elapsed time are capped, and
+    non-record subtrees are cleared as they end instead of being kept.
     """
-    import xml.etree.ElementTree as ET
-    root = ET.parse(path).getroot()
-    root_tag = _xml_local(root.tag)
-    kids = [k for k in root if isinstance(k.tag, str)]
-    if not kids:
+    limits = XmlLimits()
+    budget = XmlBudget(limits)
+    root_tag, order, counts, all_leaf, root_row = _xml_shape(
+        path, limits, budget)
+    if not counts:
         return root_tag, "", [], []
-    counts = {}
-    for k in kids:
-        counts[k.tag] = counts.get(k.tag, 0) + 1
     record_key, best = "", 0
-    for k in kids:
-        if counts[k.tag] > best:
-            best, record_key = counts[k.tag], k.tag
-    if best <= 1 and all(len(k) == 0 for k in kids):
-        row = _xml_row(root)
-        return root_tag, root_tag, [row] if row else [], list(row)
-    rows = []
-    for el in root.iter(record_key):
-        row = _xml_row(el)
-        if row:
-            rows.append(row)
-    fields = []
-    for row in rows:
-        for key in row:
-            if key not in fields:
-                fields.append(key)
+    for tag in order:
+        if counts[tag] > best:
+            best, record_key = counts[tag], tag
+    if best <= 1 and all_leaf:
+        return (root_tag, root_tag, [root_row] if root_row else [],
+                list(root_row))
+    rows, fields = _xml_rows(path, record_key, limits, budget)
     return root_tag, _xml_local(record_key), rows, fields
 
 
@@ -2801,8 +2883,11 @@ class DocsMixin:
                 root, record_tag, rows, fields, issues = _data_records(path)
             except Exception as e:
                 if ext in DOCS_DATA_EXT:
-                    what = ("is not well-formed XML" if ext == ".xml"
-                            else "could not be read as records")
+                    if ext == ".xml" and isinstance(e, XmlLimitError):
+                        what = "is too large or too complex to read safely"
+                    else:
+                        what = ("is not well-formed XML" if ext == ".xml"
+                                else "could not be read as records")
                     return {"status": "abstain", "reason": "no_tool",
                             "tool": "docs", "action": "query",
                             "file_read": True,
