@@ -28,9 +28,21 @@ REQUIRED KEYS
 OPTIONAL KEYS
   strong_keywords  subset of keywords, counted twice in routing
                    (tool-signature words like 'spend' break noun ties)
+  required         field names a create must state before it can act
+                   (the engine's required-field gate)
   hard_fields      field names where an explicit mismatch EXCLUDES a record
                    from resolution ('remove the 1:1 with Marta' must never
                    touch Ana's); must be declared fields
+  person_fields    field names that hold a person's name; extraction snaps
+                   and fuzzy-matches them against the records already held
+  surname_after_noun
+                   true when a create may state "First Last" after this
+                   tool's noun, so the surname is kept instead of dropped
+  on_hand          {"label", "preposition", "quantity_fields"}: a list-like
+                   tool that can answer "how many X do I have" from its rows
+  unique_topic     one value per topic, corrected rather than duplicated;
+                   the engine's topic teaching/recall reads this contract
+  set_like         rows are a set: adding the same item twice leaves one row
   confirm_create   true to put creates behind the confirmation gate
   nouns            {"specific": [...], "generic": [...]} domain nouns;
                    specific nouns identify records (matched against the

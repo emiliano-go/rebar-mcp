@@ -5,12 +5,20 @@ This repository owns the capability layer of REBAR:
 - `tools/` — the tool implementations the model routes to: records
   (`crud`, `db_tool`, `routines`, `jobs`), documents and exports
   (`docs_layer`, `export_files`), databases and research (`db_cmd`,
-  `research_cmd`, `multisource`), calculator (`calculator_cmd`), notes
-  (`py_notes`), currency, plans, goals, learning and the wordbanks.
+  `research_cmd`, `multisource`), calculator (`calculator_cmd`), currency,
+  plans, goals, learning and the wordbanks. Notes are not a separate record
+  type: a taught note is a topic row in `facts`.
 - `tools_registry.json` — the declaration of every tool: name, description,
   routing keywords, actions, typed fields, archive and phrasing. The engine
   validates it at load and refuses a malformed entry rather than failing at
   runtime.
+- `tools_registry.json` also carries the contract keys the engine generalizes
+  from instead of naming a tool in code: `required` (create-gate fields),
+  `person_fields` (fields holding people), `surname_after_noun` (keep
+  "First Last"), `on_hand` (a list can answer "how many do I have"), plus the
+  existing `unique_topic`, `set_like`, `hard_fields`, `confirm_create`,
+  `secret_scan`, `totem_mirror` and `phrasing`. A new tool joins those
+  behaviours by declaring the contract; no engine edit is needed.
 - `tool_data/` — the archives the tools seed from (runtime state overrides
   this with `REBAR_TOOL_DATA`).
 - `rebar_mcp_server/` — the engine composition (`engine.py`, `ToolCtl`) and
@@ -65,7 +73,9 @@ started by hand for a normal REBAR turn.
 
 ```bash
 python3 tests/test_tools_only.py       # declaration contract
+python3 tests/test_registry_contract.py # contract keys are well formed
 python3 tests/test_all_tools.py        # every record tool through the engine
+python3 tests/test_contact_flow.py     # contacts and notes over the MCP wire
 python3 tests/test_calculator.py       # arithmetic computed, never retrieved
 python3 tests/test_currency.py         # conversion and table ordering
 python3 tests/test_docs_showcase.py    # concept questions over the archive
