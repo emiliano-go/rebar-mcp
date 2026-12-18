@@ -809,30 +809,38 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         omits it keeps the old behaviour, where the log is keyed on a hash of
         the first user message.
         """
-        prev_session = getattr(self, "session_id", None)
-        self.session_id = session_id
-        stack = getattr(self, "_prov_stack", None)
-        if stack is None:
-            stack = self._prov_stack = []
-        prov = {"route": "rules", "action": "rules",
-                "fields": "extractor", "gate": "none"}
-        stack.append(prov)
-        try:
-            r = super().handle(
-                text, files=files, on_event=on_event, hooks=hooks,
-                on_turn_start=on_turn_start, on_turn_end=on_turn_end,
-                hooks_raise=hooks_raise, on_token=on_token)
-            if isinstance(r, dict):
-                self._remember_list(r)
-            if os.environ.get("REBAR_PROVENANCE") == "1" \
-                    and isinstance(r, dict):
-                if r.get("status") == "pending_confirm":
-                    prov["gate"] = "confirm"
-                r.setdefault("provenance", dict(prov))
-            return r
-        finally:
-            stack.pop()
-            self.session_id = prev_session
+        # session_id is turn state on the instance and the pending gates, the
+        # memory lane and the referent log all read it. Setting it outside the
+        # turn lock let two concurrent turns of one user swap it between the
+        # set and the read: the second turn's session id answered the first
+        # turn's pending confirm. The lock is the one _turn_scope takes (an
+        # RLock), so this serializes the same turns it already serializes and
+        # re-enters cleanly for a nested clause.
+        with self._lock:
+            prev_session = getattr(self, "session_id", None)
+            self.session_id = session_id
+            stack = getattr(self, "_prov_stack", None)
+            if stack is None:
+                stack = self._prov_stack = []
+            prov = {"route": "rules", "action": "rules",
+                    "fields": "extractor", "gate": "none"}
+            stack.append(prov)
+            try:
+                r = super().handle(
+                    text, files=files, on_event=on_event, hooks=hooks,
+                    on_turn_start=on_turn_start, on_turn_end=on_turn_end,
+                    hooks_raise=hooks_raise, on_token=on_token)
+                if isinstance(r, dict):
+                    self._remember_list(r)
+                if os.environ.get("REBAR_PROVENANCE") == "1" \
+                        and isinstance(r, dict):
+                    if r.get("status") == "pending_confirm":
+                        prov["gate"] = "confirm"
+                    r.setdefault("provenance", dict(prov))
+                return r
+            finally:
+                stack.pop()
+                self.session_id = prev_session
 
     def _remember_list(self, r):
         """Keep the last plain record list, so a later export can replay it.
