@@ -40,6 +40,7 @@ class DbMixin:
             ok, note = self.policy.allowed(self.user, {
                 "kind": "databases", "tool": "databases",
                 "action": "connect", "mutation": True,
+                "path": path,
                 "spec": BUILTIN_SPECS["databases"]})
             if not ok:
                 return {"status": "abstain", "reason": "access_denied",
@@ -137,4 +138,3 @@ class DbMixin:
                  or "last quarter" in low or "this quarter" in low):
             return True
         return False
-

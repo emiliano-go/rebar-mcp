@@ -820,6 +820,14 @@ class RoutinesMixin:
                      else {"kind": kind, "hh": hh, "mm": mm})
             mtp = JOBS_TARGET_RE.search(s)
             if mtp and os.path.isdir(mtp.group(1)):
+                ok, note = self.policy.allowed(self.user, {
+                    "kind": "docs", "tool": "docs", "action": "ingest",
+                    "mutation": True, "path": mtp.group(1),
+                    "spec": BUILTIN_SPECS["docs"]})
+                if not ok:
+                    return {"status": "abstain", "reason": "access_denied",
+                            "tool": "jobs", "action": "create",
+                            "note": note}
                 spec = {"kind": "docs", "target": mtp.group(1),
                         "schedule": sched}
             elif mtp:

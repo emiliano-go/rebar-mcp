@@ -4,6 +4,7 @@ import os
 import re
 
 from core_py import jsonl# noqa: F401
+from core_py.shared import BUILTIN_SPECS
 
 
 class JobsMixin:
@@ -50,6 +51,15 @@ class JobsMixin:
         if job["kind"] == "remind":
             return "Reminder: %s" % job["note"]
         if job["kind"] == "docs":
+            # The policy can change after the job was created (and a job row
+            # can be imported), so the walk is authorised again when it runs.
+            ok, _note = self.policy.allowed(self.user, {
+                "kind": "docs", "tool": "docs", "action": "ingest",
+                "mutation": False, "path": job.get("target"),
+                "spec": BUILTIN_SPECS["docs"]})
+            if not ok:
+                return ("Docs digest skipped: the access policy does not "
+                        "allow that folder.")
             snap = job.get("snapshot") or {}
             cur = {}
             for root, dirs, files in os.walk(job["target"]):
