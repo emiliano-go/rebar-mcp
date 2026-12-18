@@ -65,6 +65,13 @@ def _controller(cfg):
         # instead of letting SafePolicy fail closed on a repr string.
         from core_py import rebar_access
         policy = rebar_access.load_policy()
+    elif isinstance(policy, dict):
+        # the client sent the policy's own description (RulePolicy rules,
+        # or an explicit open policy): rebuild it here. A description that
+        # cannot be understood raises and fails the call closed instead of
+        # quietly serving everyone under the open default.
+        from core_py import rebar_access
+        policy = rebar_access.from_config(policy)
     return engine.ToolCtl(
         user=cfg.get("user") or "default",
         data=cfg.get("data"),
@@ -88,8 +95,34 @@ def _open(cfg):
 _DEFAULT = {}
 
 
+def _workspace_root(ctl):
+    """The data root a session's controller works in."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(ctl.data)))
+
+
+def _default_is_ambiguous():
+    """Whether a sessionless call could reach a workspace it does not name.
+
+    _DEFAULT is the process's own default workspace. Once a session exists
+    for another user or another data root, "no session" no longer means what
+    the caller was just talking to, and guessing is the one answer that can
+    cross a workspace boundary. In a single-workspace process every session
+    agrees with the default and the fallback stays exactly as it was.
+    """
+    default_root = os.path.abspath(_paths.data_root())
+    for ctl in list(_SESSIONS.values()):
+        if (getattr(ctl, "user", "default") != "default"
+                or _workspace_root(ctl) != default_root):
+            return True
+    return False
+
+
 def _session(sid):
     if sid is None:
+        if _default_is_ambiguous():
+            raise KeyError(
+                "no session given: this server holds sessions for other "
+                "workspaces, so pass the session you mean")
         if "ctl" not in _DEFAULT:
             _DEFAULT["ctl"] = _controller({})
         return _DEFAULT["ctl"]

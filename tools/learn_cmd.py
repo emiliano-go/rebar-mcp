@@ -253,16 +253,38 @@ class LearnCmdMixin:
         to .rebar/session_context.json; this is the organ-side read path
         so the engine can answer "what did I just say" and resolve
         referents ("the second one") from the same memory the referent
-        resolver uses. With no session_id, returns the most recent turns
-        across all sessions, newest last.
+        resolver uses. The store is shared by every workspace, so every
+        read is scoped to this instance's user: the same session id from
+        another workspace is another conversation, and with no session_id
+        only this user's turns are returned, newest last.
         """
+        sep = "\x1f"  # session_context._KEY_SEP: user, separator, session id
         try:
             import session_context as _sc
+            rows = (_sc.recent_rows(session_id, limit=limit, user=self.user)
+                    if session_id
+                    else _sc.user_rows(self.user, limit=limit))
             path = _sc.STORE
         except Exception:
+            _sc = None
+            rows = None
             repo = os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__)))
-            path = os.path.join(repo, ".rebar", "session_context.json")
+            # the same per-workspace layout session_context.store_path uses:
+            # a reader that cannot import it must not fall back to the shared
+            # legacy file and serve everyone's turns
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "-",
+                          str(self.user)).strip(".-") or "_"
+            path = os.path.join(repo, ".rebar", "session_context",
+                                safe + ".json")
+        if rows is not None:
+            out = []
+            for r in rows:
+                if r.get("user"):
+                    out.append(("user", r["user"]))
+                if r.get("assistant"):
+                    out.append(("assistant", r["assistant"]))
+            return out
         try:
             with open(path) as f:
                 data = json.load(f)
@@ -271,10 +293,14 @@ class LearnCmdMixin:
         if not isinstance(data, dict):
             return []
         if session_id:
-            rows = list(data.get(session_id) or [])
+            rows = list(data.get("%s%s%s" % (self.user, sep, session_id))
+                        or [])
         else:
             rows = []
-            for sid_rows in data.values():
+            prefix = "%s%s" % (self.user, sep)
+            for key, sid_rows in data.items():
+                if not str(key).startswith(prefix):
+                    continue
                 if isinstance(sid_rows, list):
                     rows.extend(r for r in sid_rows
                                 if isinstance(r, dict))
