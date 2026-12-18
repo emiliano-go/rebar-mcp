@@ -523,6 +523,11 @@ class RoutinesMixin:
             if not fn:
                 continue
             v = fn(target)
+            if v is None and ftype == "person" \
+                    and getattr(self, "_assign_target", False):
+                # "assign the login issue to Pablo": the target is already
+                # the person, with no "with" anchor for the extractor
+                v = self._snap_person(target.strip())
             if v is None and ftype == "place":
                 # a place extractor wants its preposition ("in Berlin"), but
                 # an edit target is already the value: "move Ana to Berlin"
