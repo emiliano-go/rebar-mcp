@@ -36,6 +36,12 @@ SERVER_VERSION = "3.0.0"
 _SESSIONS = {}
 _ORDER = []
 _MAX_SESSIONS = 256
+# One JSON-RPC message is one line; a client that never sends a newline must
+# not be able to make the server hold an unbounded string.
+MAX_REQUEST_LINE = 8 * 1024 * 1024
+# The registry this process started with. A session may name another file for
+# its own engine, but must not redirect the registry every other session reads.
+_STARTUP_REGISTRY = None
 
 
 def _registry():
@@ -53,11 +59,19 @@ class _RegistryView:
 def _controller(cfg):
     from . import engine
     from core_py import shared as _shared
+    global _STARTUP_REGISTRY
+    if _STARTUP_REGISTRY is None:
+        _STARTUP_REGISTRY = os.path.abspath(_shared.REG)
     reg_file = cfg.get("registry_file")
-    if reg_file:
-        # the caller redirected the registry (tests, benches, an isolated
-        # deployment); align this process before constructing the engine
-        _shared.REG = reg_file
+    if reg_file and os.path.abspath(reg_file) != _STARTUP_REGISTRY:
+        # The caller named a registry other than this process's own (tests,
+        # benches). Load it as this session's document instead of assigning
+        # the shared path: the assignment used to redirect every session in
+        # the process, so one caller's registry answered another's tools/list.
+        # An injected registry is read-only for runtime registration, which is
+        # the contract such a registry already had.
+        with open(reg_file, encoding="utf-8") as fh:
+            cfg = {**cfg, "registry": json.load(fh), "registry_file": None}
     policy = cfg.get("policy")
     if cfg.get("policy_env"):
         # A policy object cannot cross the MCP wire; the server child inherits
@@ -298,9 +312,26 @@ def _records():
 
 def dispatch(req, default_registry=None):
     """One JSON-RPC request in, one response out (None for a notification)."""
+    if not isinstance(req, dict):
+        # A JSON array is a batch; this wire answers one object at a time, and
+        # treating the array as a request used to raise AttributeError and end
+        # the process.
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600,
+                          "message": "invalid request: expected one JSON object"}}
     method = req.get("method")
     rid = req.get("id")
-    params = req.get("params") or {}
+    params = req.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(method, str):
+        return {"jsonrpc": "2.0", "id": rid,
+                "error": {"code": -32600,
+                          "message": "invalid request: method must be a string"}}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": rid,
+                "error": {"code": -32602,
+                          "message": "invalid params: expected an object"}}
 
     def ok(result):
         return {"jsonrpc": "2.0", "id": rid, "result": result}
@@ -347,22 +378,43 @@ def dispatch(req, default_registry=None):
 def serve(stdin=None, stdout=None):
     src = stdin or sys.stdin
     dst = stdout or sys.stdout
-    for line in src:
+
+    def write(message):
+        dst.write(json.dumps(message, ensure_ascii=False, default=str) + "\n")
+        dst.flush()
+
+    readline = getattr(src, "readline", None)
+    lines = (src if readline is None else
+             iter(lambda: readline(MAX_REQUEST_LINE + 1), ""))
+    for line in lines:
+        if len(line) > MAX_REQUEST_LINE:
+            # Discard the rest of the oversized line, then say why it was
+            # refused. Draining keeps the next message aligned with its line.
+            while line and not line.endswith("\n"):
+                line = readline(MAX_REQUEST_LINE) if readline is not None else ""
+            write({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32600,
+                             "message": "request line too large (limit %d bytes)"
+                                        % MAX_REQUEST_LINE}})
+            continue
         line = line.strip()
         if not line:
             continue
         try:
             req = json.loads(line)
         except ValueError:
-            dst.write(json.dumps({"jsonrpc": "2.0", "id": None,
-                                  "error": {"code": -32700,
-                                            "message": "parse error"}}) + "\n")
-            dst.flush()
+            write({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32700, "message": "parse error"}})
             continue
-        res = dispatch(req)
+        try:
+            res = dispatch(req)
+        except Exception as exc:  # noqa: BLE001 - one bad request never ends the wire
+            sys.stderr.write("rebar mcp dispatch failed: %s\n" % exc)
+            res = {"jsonrpc": "2.0",
+                   "id": req.get("id") if isinstance(req, dict) else None,
+                   "error": {"code": -32603, "message": "internal error"}}
         if res is not None:
-            dst.write(json.dumps(res, ensure_ascii=False, default=str) + "\n")
-            dst.flush()
+            write(res)
 
 
 def _selftest():
