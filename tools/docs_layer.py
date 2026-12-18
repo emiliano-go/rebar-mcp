@@ -8,6 +8,7 @@ import sys
 from core_py.shared import BUILTIN_SPECS, _ABSENT, _MODEL_DIR
 from tools.xml_bounds import (XmlBudget, XmlLimitError, XmlLimits,
                               iterparse_bounded)
+from tools.lexicon import DOC_EXT
 from tools.currency_cmd import (RATE_DATE, RATE_SOURCE, _find_currency,
                                 convert_amount, rate_text)
 
@@ -44,7 +45,7 @@ def _docs_cap():
     return getattr(tc, "DOCS_MAX_FILES", DOCS_MAX_FILES) if tc else DOCS_MAX_FILES
 
 DOCS_MAX_BYTES = 200 * 1024 * 1024
-DOCS_DOC_EXT = {".md", ".txt", ".rst", ".csv", ".json"}
+DOCS_DOC_EXT = DOC_EXT
 # generated artifacts that carry no prose but poison retrieval (a mkdocs
 # search index matched "what is my office" with keyword tables); the llms.txt
 # convention files are compiled duplicates of the whole corpus - measured in

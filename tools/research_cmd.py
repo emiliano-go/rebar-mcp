@@ -3,6 +3,10 @@ import os
 import re
 
 from core_py.shared import BUILTIN_SPECS
+from tools.lexicon import NUMBER_WORD_ALT, NUMBER_WORD_VALUES
+
+_COUNT_WORD_ALT = "a|an|%s" % NUMBER_WORD_ALT
+_COUNT_WORD_VALUES = dict(NUMBER_WORD_VALUES, a=1, an=1)
 
 
 class ResearchMixin:
@@ -119,11 +123,8 @@ class ResearchMixin:
         pages = int(getattr(rl, "WORDS_PER_PAGE", 500) or 500)
         target = 2 * pages
         m = re.search(r"(\d+)\s*(pages?|words?)\b", low)
-        numword = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3,
-                   "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-                   "nine": 9, "ten": 10}
-        mw = re.search(r"\b(a|an|one|two|three|four|five|six|seven|eight|"
-                       r"nine|ten)\s+(pages?|words?)\b", low)
+        numword = _COUNT_WORD_VALUES
+        mw = re.search(r"\b(%s)\s+(pages?|words?)\b" % _COUNT_WORD_ALT, low)
         if m:
             target = int(m.group(1)) * (pages if m.group(2).startswith("page") else 1)
         elif mw:
@@ -142,9 +143,8 @@ class ResearchMixin:
             m2 = re.search(r"\b(?:about|on)\s+(.+)$", s, re.I)
             if m2:
                 s = m2.group(1)
-        s = re.sub(r"\s*(?:\d+|a|an|one|two|three|four|five|six|seven|eight|"
-                   r"nine|ten)?\s*(?:pages?|words?|report|summary)\s*$",
-                   "", s.strip(), flags=re.I)
+        s = re.sub(r"\s*(?:\d+|%s)?\s*(?:pages?|words?|report|summary)\s*$"
+                   % _COUNT_WORD_ALT, "", s.strip(), flags=re.I)
         s = re.sub(r"^(?:give me|write|produce|compose|prepare)\b[^,]*?\b(?:about|on)\s+",
                    "", s, flags=re.I)
         topics = [t.strip().strip(".,;:!?")

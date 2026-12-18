@@ -28,6 +28,11 @@ import csv
 import json
 import os
 import re
+
+try:
+    from tools.lexicon import RELATION_CANONICAL, SCAN_EXT
+except ImportError:  # imported flat: tools/ itself is on sys.path
+    from lexicon import RELATION_CANONICAL, SCAN_EXT
 import sqlite3
 import subprocess
 import time
@@ -40,12 +45,10 @@ def _now():
 MAX_FILES = 200
 MAX_BYTES = 5_000_000
 MAX_ROWS = 10_000
-EXTS = {".csv", ".json", ".md", ".markdown", ".txt", ".rst", ".pdf",
-        ".db", ".sqlite", ".sqlite3"}
+EXTS = SCAN_EXT
 ENTITY_COLS = ("company", "entity", "client", "name", "customer",
                "account")
-REL_COLS = ("provider", "vendor", "supplier", "seller", "parent",
-            "owner")
+REL_COLS = tuple(RELATION_CANONICAL)
 MONEY_COLS = ("revenue", "sales", "amount", "gains", "income",
               "turnover", "total")
 _REL_LINE = re.compile(
