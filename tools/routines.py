@@ -933,7 +933,7 @@ class RoutinesMixin:
         except Exception:
             users = 1
         ents = self._org_entries()
-        rows = capture.read()
+        rows = capture.read(user=self.user)
         by = {}
         for r in rows:
             if isinstance(r, dict):
@@ -984,7 +984,7 @@ class RoutinesMixin:
         lim = self.CHECK_MAX_MOMENTS if limit is None else int(limit)
         pt = self.CHECK_PER_TEXT if per_text is None else int(per_text)
         if rows is None:
-            rows = capture.read(journal or None)
+            rows = capture.read(journal or None, user=self.user)
         usable = []
         for r in rows:
             if not isinstance(r, dict):

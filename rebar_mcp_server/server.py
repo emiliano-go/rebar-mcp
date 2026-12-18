@@ -24,6 +24,7 @@ import re
 import secrets
 import sys
 import tempfile
+import threading
 import uuid
 
 from . import paths as _paths
@@ -40,6 +41,10 @@ SERVER_VERSION = "3.0.0"
 _SESSIONS = {}
 _ORDER = []
 _MAX_SESSIONS = 256
+# The table is shared by every request thread: a concurrent open/close must
+# not leave _ORDER and _SESSIONS disagreeing, and a session must not be read
+# half-registered.
+_SESSIONS_LOCK = threading.RLock()
 
 # One request line is read into memory before it is parsed, so a client that
 # sends an unbounded line must not be able to take the process's RSS with it.
@@ -209,13 +214,14 @@ def _open(cfg):
     if STRICT:
         _check_open(cfg)
     ctl = _controller(cfg or {})
-    sid = uuid.uuid4().hex
-    _SESSIONS[sid] = {"ctl": ctl, "token": secrets.token_urlsafe(32)}
-    _ORDER.append(sid)
-    while len(_ORDER) > _MAX_SESSIONS:
-        old = _ORDER.pop(0)
-        _SESSIONS.pop(old, None)
-    return {"session": sid, "session_token": _SESSIONS[sid]["token"]}
+    with _SESSIONS_LOCK:
+        sid = uuid.uuid4().hex
+        _SESSIONS[sid] = {"ctl": ctl, "token": secrets.token_urlsafe(32)}
+        _ORDER.append(sid)
+        while len(_ORDER) > _MAX_SESSIONS:
+            old = _ORDER.pop(0)
+            _SESSIONS.pop(old, None)
+        return {"session": sid, "session_token": _SESSIONS[sid]["token"]}
 
 
 _DEFAULT = {}
@@ -236,7 +242,9 @@ def _default_is_ambiguous():
     agrees with the default and the fallback stays exactly as it was.
     """
     default_root = os.path.abspath(_paths.data_root())
-    for record in list(_SESSIONS.values()):
+    with _SESSIONS_LOCK:
+        records = list(_SESSIONS.values())
+    for record in records:
         ctl = record["ctl"]
         if (getattr(ctl, "user", "default") != "default"
                 or _workspace_root(ctl) != default_root):
@@ -252,10 +260,12 @@ def _session(sid, token=None):
             raise KeyError(
                 "no session given: this server holds sessions for other "
                 "workspaces, so pass the session you mean")
-        if "ctl" not in _DEFAULT:
-            _DEFAULT["ctl"] = _controller({})
-        return _DEFAULT["ctl"]
-    record = _SESSIONS.get(sid) if isinstance(sid, str) else None
+        with _SESSIONS_LOCK:
+            if "ctl" not in _DEFAULT:
+                _DEFAULT["ctl"] = _controller({})
+            return _DEFAULT["ctl"]
+    with _SESSIONS_LOCK:
+        record = _SESSIONS.get(sid) if isinstance(sid, str) else None
     if record is None:
         raise KeyError("unknown session %r (it was closed or evicted)" % sid)
     expected = record.get("token")
@@ -316,9 +326,10 @@ def tool_open(args):
 def tool_close(args):
     sid = args.get("session")
     _session(sid, args.get("session_token"))
-    _SESSIONS.pop(sid, None)
-    if sid in _ORDER:
-        _ORDER.remove(sid)
+    with _SESSIONS_LOCK:
+        _SESSIONS.pop(sid, None)
+        if sid in _ORDER:
+            _ORDER.remove(sid)
     return {"closed": sid}
 
 
@@ -331,7 +342,8 @@ _METHOD_ALLOW = frozenset({
     "handle", "route", "do_create", "do_edit", "do_delete", "record_turn",
     "forget_learning", "reconcile_goal", "run_due_jobs", "ensure_record_hook",
     "capabilities", "pending", "get", "stats", "recent_rows", "feed",
-    "last_route_info",
+    "last_route_info", "get_session_context", "register_tool",
+    "unregister_tool",
     "resolve_referent", "subject_from_result", "compact_preamble",
     "merge_turns", "ex_date", "ex_time", "_load", "_save", "_read",
     "_mark_write", "_settings_load", "_settings_save", "_settings_path", "_learn_get",
