@@ -370,7 +370,13 @@ def dispatch(req, default_registry=None):
             ctl = _session(args.get("session"))
             return ok(_records().call(ctl, name, args))
         except Exception as exc:  # noqa: BLE001 - the wire never carries a traceback
-            return ok({"content": [{"type": "text", "text": str(exc)}],
+            # Keep the exception's own name in the text: over the wire the
+            # class is all a client has to tell a JSON parse failure in one
+            # workspace from any other refusal, and a log that says only
+            # "Expecting property name..." hides which.
+            text = ("%s: %s" % (type(exc).__name__, exc)
+                    if str(exc) else type(exc).__name__)
+            return ok({"content": [{"type": "text", "text": text}],
                        "isError": True})
     return err(-32601, "unknown method %r" % method)
 
