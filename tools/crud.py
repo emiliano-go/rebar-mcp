@@ -237,18 +237,38 @@ class CrudMixin:
         tools the registry actually declares, so a procedure that names
         something absent gets no relation to it instead of a dangling one.
         """
-        rel = ((self.tools.get(tool) or {}).get("relations") or {}).get("uses")
-        if not rel:
-            return
-        text = " ".join(str(rec.get(f, "") or "")
-                        for f in ("title", "value")).lower()
-        found = []
-        for name in self.tools:
-            if name == tool:
+        relations = (self.tools.get(tool) or {}).get("relations") or {}
+        rel = relations.get("uses")
+        if rel:
+            text = " ".join(str(rec.get(f, "") or "")
+                            for f in ("title", "value")).lower()
+            found = []
+            for name in self.tools:
+                if name == tool:
+                    continue
+                if re.search(r"\b%ss?\b" % re.escape(name), text):
+                    found.append(name)
+            rec["uses"] = sorted(found)
+        # A field relation ("this note is about that contact") is resolved
+        # against the records the target tool actually holds: the canonical
+        # name and the id are stored, so a later query can join on either and
+        # a renamed contact does not orphan what pointed at it.
+        for field, decl in relations.items():
+            if field == "uses":
                 continue
-            if re.search(r"\b%ss?\b" % re.escape(name), text):
-                found.append(name)
-        rec["uses"] = sorted(found)
+            target = decl.get("target") if isinstance(decl, dict) else decl
+            if not target or target not in self.tools:
+                continue
+            value = rec.get(field)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            for row in self._read(target):
+                title = (row.get("title") or row.get("item")
+                         or row.get("name"))
+                if _same_subject(value, title):
+                    rec[field] = title
+                    rec[field + "_id"] = row.get("id")
+                    break
 
     def _fold_set(self, tool, records, rec, name_field):
         """Fold a repeated subject into the record already there.

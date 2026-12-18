@@ -2010,6 +2010,73 @@
    ],
    "version": "1.0",
    "description": "Objectives with an owner and a deadline; done once met."
+  },
+  {
+   "name": "notes",
+   "keywords": [
+    "note",
+    "notes",
+    "jot",
+    "memo",
+    "memos"
+   ],
+   "strong_keywords": [
+    "note",
+    "notes"
+   ],
+   "archive": "notes.json",
+   "id_prefix": "nt",
+   "actions": [
+    "create",
+    "edit",
+    "query"
+   ],
+   "fields": {
+    "title": "keyword",
+    "body": "value",
+    "contact": "person"
+   },
+   "hard_fields": [
+    "contact"
+   ],
+   "nouns": {
+    "specific": [],
+    "generic": [
+     "note",
+     "memo"
+    ]
+   },
+   "relations": {
+    "contact": {
+     "kind": "record",
+     "target": "contacts"
+    }
+   },
+   "capability": {
+    "level": "store",
+    "topics_from": "stored",
+    "evidence": "record",
+    "actions": [
+     "create",
+     "edit",
+     "query"
+    ],
+    "privileges": [
+     "read",
+     "local_write"
+    ]
+   },
+   "phrasing": [
+    [
+     "add a note: {title}",
+     {
+      "contact": "with {v}",
+      "body": "{v}"
+     }
+    ]
+   ],
+   "version": "1.0",
+   "description": "Notes attached to a contact, one line or a whole list."
   }
  ],
  "surfaces": {

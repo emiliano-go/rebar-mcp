@@ -9,6 +9,7 @@ import json
 import re
 
 from .declarations import _TYPE_SCHEMA
+from tools import batch_create
 
 PROTOCOL = "2025-06-18"
 
@@ -22,7 +23,17 @@ def mcp_tools(ctrl):
                                          "overrides the structured fields"},
                  "action": {"type": "string",
                             "enum": spec.get("actions") or ["create"],
-                            "description": "what to do with this record"}}
+                            "description": "what to do with this record"},
+                 "items": {"type": "array", "items": {"type": "string"},
+                           "description": "a structured list: one record is "
+                                          "created per entry"},
+                 "target": {"type": "string",
+                            "description": "the contact/record every item "
+                                           "belongs to, when the list names "
+                                           "one once"},
+                 "confirm": {"type": "boolean",
+                             "description": "confirm a batch the tool asked "
+                                            "about (bulk, or a new target)"}}
         for field, typ in (spec.get("fields") or {}).items():
             props[field] = dict(_TYPE_SCHEMA.get(typ, {"type": "string"}))
         actions = ", ".join(spec.get("actions") or ["create"])
@@ -167,6 +178,15 @@ def call(ctrl, name, args):
                                      % (name, want, ", ".join(allowed))}],
                 "isError": True}
     try:
+        if want == "create":
+            try:
+                expanded = batch_create.maybe_handle(ctrl, spec, args)
+            except Exception as e:             # pragma: no cover - defensive
+                return {"content": [{"type": "text",
+                                     "text": "the list could not be read: %s"
+                                             % e}], "isError": True}
+            if expanded is not None:
+                return expanded
         text = _sentence(spec, want, args)
     except ValueError as e:
         return {"content": [{"type": "text", "text": str(e)}], "isError": True}
@@ -179,4 +199,3 @@ def call(ctrl, name, args):
     body = got.get("reply") or got.get("note") or json.dumps(got, default=str)
     return {"content": [{"type": "text", "text": body}],
             "isError": got.get("status") not in (None, "ok", "done")}
-

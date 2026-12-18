@@ -43,9 +43,20 @@ def mcp_tools(registry=None):
     reg = registry if registry is not None else load_registry()
     out = []
     for t in reg["tools"]:
-        props = {"action": {"type": "string",
+        props = {"text": {"type": "string",
+                          "description": "the request in your own words"},
+                 "action": {"type": "string",
                             "enum": list(t["actions"]),
-                            "description": "the operation to perform"}}
+                            "description": "the operation to perform"},
+                 "items": {"type": "array", "items": {"type": "string"},
+                           "description": "a structured list: one record is "
+                                          "created per entry"},
+                 "target": {"type": "string",
+                            "description": "the contact/record the items "
+                                           "belong to"},
+                 "confirm": {"type": "boolean",
+                             "description": "confirm a batch the tool asked "
+                                            "about"}}
         for fname, ftype in (t.get("fields") or {}).items():
             props[fname] = dict(_TYPE_SCHEMA.get(ftype,
                                                  {"type": "string"}))
