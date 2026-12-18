@@ -296,6 +296,10 @@ def _controller(cfg):
         policy=policy,
         hooks=load_hooks(),
         hooks_raise=bool(cfg.get("hooks_raise", True)),
+        # One strict session is one workspace; organisation-wide reads and
+        # promotions need an explicit deployment switch (see _CROSS_USER_METHODS).
+        cross_user_allowed=(not STRICT
+                            or _flag("REBAR_MCP_ALLOW_CROSS_USER")),
     )
 
 
@@ -496,6 +500,15 @@ _CROSS_USER_METHODS = frozenset({
     "promote_word", "revoke_word",
 })
 
+#: Methods that write without passing a turn's confirmation gate. A model
+#: holding a session token could otherwise delete a record the owner was still
+#: being asked about. They stay reachable for the background proxy (jobs,
+#: proactive pipelines) only when the deployment opts in explicitly.
+_RAW_WRITE_METHODS = frozenset({
+    "do_create", "do_edit", "do_delete", "_settings_save", "_mark_write",
+    "_save",
+})
+
 
 def _allowed(name, builtin, env_name, broad=frozenset()):
     if not STRICT:
@@ -519,6 +532,12 @@ def tool_call(args):
         raise ValueError(
             "method %r aggregates every workspace and is not available to "
             "one session" % method)
+    if (STRICT and method in _RAW_WRITE_METHODS
+            and not _flag("REBAR_MCP_ALLOW_RAW_WRITES")):
+        raise ValueError(
+            "method %r writes without a confirmation turn; use rebar_handle "
+            "so the owner is asked, or set REBAR_MCP_ALLOW_RAW_WRITES=1 for "
+            "the background proxy" % method)
     if not _allowed(method, _METHOD_ALLOW, "REBAR_MCP_METHOD_ALLOW",
                     _BROAD_METHOD_ALLOW):
         raise ValueError("method %r is not on this server's allowlist" % method)

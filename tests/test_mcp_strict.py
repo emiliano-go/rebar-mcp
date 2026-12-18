@@ -46,11 +46,13 @@ def gate(name, cond, detail=""):
 
 
 class Mcp:
-    def __init__(self):
+    def __init__(self, extra_env=None):
+        child_env = dict(env)
+        child_env.update(extra_env or {})
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "rebar_mcp_server.server"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)
+            stderr=subprocess.DEVNULL, env=child_env, text=True, bufsize=1)
         self.n = 0
 
     def rpc(self, method, params=None):
@@ -120,6 +122,11 @@ try:
     got = mcp.tool("rebar_handle", text="add milk to my shopping list",
                    session=sid, session_token=stoken)
     gate("the owner of the session can use it", not got["isError"], body(got))
+
+    got = mcp.tool("rebar_engine_call", session=sid, session_token=stoken,
+                   method="do_create", args=["shopping", {"item": "raw"}])
+    gate("a raw write is refused outside a confirmation turn",
+         got["isError"] and "confirmation turn" in body(got), body(got))
 
     served = os.path.join(DATA, "upload-note.txt")
     with open(served, "w", encoding="utf-8") as fh:
@@ -205,6 +212,23 @@ try:
     gate("a dunder class attribute is refused", got["isError"], body(got))
 finally:
     mcp.close()
+
+relaxed = Mcp({"REBAR_MCP_ALLOW_RAW_WRITES": "1"})
+try:
+    relaxed.rpc("initialize", {"protocolVersion": "2025-06-18",
+                               "capabilities": {},
+                               "clientInfo": {"name": "strict-test", "version": "0"}})
+    opened = structured(relaxed.tool(
+        "rebar_open_session", user="raw", data=os.path.join(DATA, "raw"),
+        caller_token="caller-secret"))
+    rsid, rstoken = opened.get("session"), opened.get("session_token")
+    got = relaxed.tool("rebar_engine_call", session=rsid,
+                       session_token=rstoken, method="do_create",
+                       args=["shopping", {"item": "raw"}])
+    gate("the background proxy can opt in to raw writes",
+         not got["isError"], body(got))
+finally:
+    relaxed.close()
 
 print("\n%d gate(s) failed" % FAIL)
 sys.exit(1 if FAIL else 0)

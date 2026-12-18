@@ -133,6 +133,21 @@ try:
     finally:
         server.STRICT = old_strict
 
+    from rebar_mcp_server import engine as _engine
+    solo = _engine.ToolCtl(user="solo", data=root, cross_user_allowed=False)
+    gate("one session cannot consolidate across users",
+         (solo.consolidate() or {}).get("reason") == "cross_user_denied",
+         solo.consolidate())
+    gate("one session cannot read workspace metrics",
+         (solo.metrics() or {}).get("reason") == "cross_user_denied",
+         solo.metrics())
+    gate("one session cannot promote an organisation word",
+         (solo.promote_word("x") or {}).get("reason") == "cross_user_denied")
+    org = _engine.ToolCtl(user="solo", data=root)
+    gate("an organisation controller still reads metrics",
+         isinstance(org.metrics(), dict) and "users" in org.metrics(),
+         org.metrics())
+
     # A session argument must not replace a policy the deployment configured.
     deny = os.path.join(root, "deny.json")
     with open(deny, "w") as fh:

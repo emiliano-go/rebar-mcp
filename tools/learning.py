@@ -541,6 +541,9 @@ class LearningMixin:
         reviewed step, because a layer that rewrites itself is a layer nobody
         audits.
         """
+        denied = self._cross_user_refusal("learning consolidation")
+        if denied is not None:
+            return denied
         mu = self.ORG_MIN_USERS if min_users is None else int(min_users)
         mn = self.ORG_MIN_USES if min_uses is None else int(min_uses)
         if self._org_name() is None:
@@ -591,6 +594,9 @@ class LearningMixin:
 
     def promote_word(self, word):
         """Move one proposal into the layer, with the lineage behind it."""
+        denied = self._cross_user_refusal("word promotion")
+        if denied is not None:
+            return denied
         w = (word or "").strip().lower()
         if self._org_name() is None:
             return {"ok": False, "reason": "no org configured"}
@@ -625,6 +631,9 @@ class LearningMixin:
 
     def revoke_word(self, word):
         """Take a word out of the layer. Effective on the next turn."""
+        denied = self._cross_user_refusal("word revocation")
+        if denied is not None:
+            return denied
         w = (word or "").strip().lower()
         if self._org_name() is None:
             return {"ok": False, "reason": "no org configured"}

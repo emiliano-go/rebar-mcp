@@ -847,6 +847,9 @@ class RoutinesMixin:
         one person's filing is never read as a group's convention, and an
         ambiguous word is dropped rather than averaged.
         """
+        denied = self._cross_user_refusal("routine consolidation")
+        if denied is not None:
+            return denied
         if self._org_name() is None:
             return {"org": None, "reason": "no org configured",
                     "routines": 0, "written": None}
@@ -934,6 +937,9 @@ class RoutinesMixin:
         the journal and is never copied into this structure: the point is to
         see the shape of the learning, not to re-read what was asked.
         """
+        denied = self._cross_user_refusal("workspace metrics")
+        if denied is not None:
+            return denied
         records = {}
         for name in sorted(self.tools):
             try:

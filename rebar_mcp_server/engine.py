@@ -668,7 +668,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         self._pending_seen_sid = sid
     def __init__(self, user="default", data=None, registry=None,
                  policy=None, hooks=(), on_turn_start=None,
-                 on_turn_end=None, hooks_raise=True):
+                 on_turn_end=None, hooks_raise=True,
+                 cross_user_allowed=True):
         # registry: benches inject a generated registry (enterprise scale
         # tests); production passes None and loads tools_registry.json
         # multi-user: every user gets an isolated workspace under
@@ -740,6 +741,9 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         self._hooks = tuple(normalise_hooks(hooks, on_turn_start,
                                             on_turn_end))
         self._hooks_raise = bool(hooks_raise)
+        # One MCP session is one workspace: organisation-wide reads and
+        # promotions stay off unless the deployment says it is an org server.
+        self.cross_user_allowed = bool(cross_user_allowed)
         self._hooks_lock = threading.Lock()
         self._call_hooks = None
         self._active_ctx = None
@@ -793,6 +797,23 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # so the default path imports nothing and stays exactly as fast.
         if os.environ.get("REBAR_SEMANTIC_AUTOROUTE") == "1":
             self._semantic_autotrain_init()
+
+    def _cross_user_refusal(self, what):
+        """Why one session cannot run a cross-workspace operation, or None.
+
+        The same guard covers every route - a direct engine call, a CLI verb or
+        a sentence the turn routes - because it lives in the operation itself
+        rather than in the caller's allowlist.
+        @param what - short operation name for the refusal.
+        @returns a refusal payload, or None when the deployment allows it.
+        """
+        if getattr(self, "cross_user_allowed", True):
+            return None
+        return {"status": "abstain", "reason": "cross_user_denied",
+                "detail": ("%s reads every workspace under this root; one "
+                           "MCP session serves one workspace. Set "
+                           "REBAR_MCP_ALLOW_CROSS_USER=1 on an organisation "
+                           "server." % what)}
 
     def handle(self, text, files=None, on_event=None, hooks=None,
                on_turn_start=None, on_turn_end=None, hooks_raise=None,
