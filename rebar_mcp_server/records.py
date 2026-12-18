@@ -200,6 +200,16 @@ def call(ctrl, name, args):
         return {"content": [{"type": "text",
                              "text": "the engine failed: %s" % e}],
                 "isError": True}
-    body = got.get("reply") or got.get("note") or json.dumps(got, default=str)
+    # A note annotates a result, it never replaces it: when a tool returns
+    # both a value and a note, the value is what was asked for and the note
+    # is metadata a client reads beside it.  Preferring the note here hid
+    # the answer (a docs answer with a knowledge-join note rendered as only
+    # the join) and dropped the structured result the client parses back.
+    if got.get("reply"):
+        body = got["reply"]
+    elif got.get("value"):
+        body = json.dumps(got, default=str)
+    else:
+        body = got.get("note") or json.dumps(got, default=str)
     return {"content": [{"type": "text", "text": body}],
             "isError": got.get("status") not in (None, "ok", "done")}
