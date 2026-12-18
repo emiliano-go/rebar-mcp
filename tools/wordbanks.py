@@ -30,7 +30,8 @@ class WordbanksMixin:
         over under about my our your their his her its me i we us you it this
         that these those some any no not yes please thanks ok okay also just
         very really oh hey
-        titled called named saying""".split())
+        titled called named saying
+        is are was were am be been being""".split())
 
         NOVEL_ANCHORS = {"to", "for", "on", "in", "at", "from", "onto", "off",
                          "dose", "list",
