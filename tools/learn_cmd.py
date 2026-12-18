@@ -11,7 +11,6 @@ from core_py import rebar_access# noqa: F401
 
 from core_py.shared import (HOSTILE_RE, LEARN_DECLINE, NO_STOCK_ADVICE, SECRET_RE, _verb_hit, _vocabulary, aggregate_plan, names_the_store, qualifier_word, subject_word)
 from organ import grounding
-from tools.py_notes import python_concept
 
 
 LEARN_TEACH_QUOTED_RE = re.compile(
@@ -67,17 +66,6 @@ PAST_RE = re.compile(
     r"|\b(?:what|which)\s+(?:was|were)\b.*\bprevious(?:ly)?\b")
 
 
-# "show me code that ..." / "show a Python example of ..." / "explain this
-# code: ..." - the answer carries a fenced, language-tagged block. No
-# teach/learn grammar matches these phrasings, so they fall through to the
-# end of _learn_command.
-SHOW_CODE_RE = re.compile(
-    r"^\s*(?:show|give|write|make|create|display|print)\s+(?:me\s+|us\s+)?"
-    r"(?:some\s+|a\s+|an\s+)?(?:(python|bash|sh|shell|javascript|js)\s+)?"
-    r"(?:code|example|sample|snippet)\s+"
-    r"(?:that|to|for|of|showing|reading|using)\s+(.+?)\s*$",
-    re.I)
-
 # The language word may sit between "this" and "code": "explain this python
 # code: ..." is the same request as "explain this code: ...".
 EXPLAIN_CODE_RE = re.compile(
@@ -98,38 +86,6 @@ FORMAT_CODE_RE = re.compile(
 # A snippet that is already fenced is quoted as it is: wrapping it again
 # produced a block inside a block (```` ```python ```` around ```` ```python ````).
 _FENCE_RE = re.compile(r"^```(\w*)\n(.*?)```\s*$", re.S)
-
-CODE_LANG_RE = re.compile(r"\b(python|bash|sh|shell)\b", re.I)
-
-# Known snippet templates, matched against the tail of a "show me code ..."
-# request. Anything not listed here falls back to the normal abstain - the
-# engine never invents code it cannot stand behind.
-CODE_SNIPPETS = (
-    (re.compile(r"\bcsv\b", re.I), "python",
-     "Here's a Python example that reads a CSV file with the csv module "
-     "(use csv.DictReader when the file has a header row):",
-     "import csv\n"
-     "\n"
-     "with open(\"data.csv\", newline=\"\") as f:\n"
-     "    for row in csv.reader(f):\n"
-     "        print(row)          # each row is a list of strings"),
-    (re.compile(r"\bfibonacci\b", re.I), "python",
-     "Here's a Python function that computes the n-th Fibonacci number:",
-     "def fib(n):\n"
-     "    if n <= 1:\n"
-     "        return n\n"
-     "    return fib(n - 1) + fib(n - 2)"),
-    (re.compile(r"\bfactorial\b", re.I), "python",
-     "Here's a Python function that computes the factorial of n:",
-     "def fact(n):\n"
-     "    if n <= 1:\n"
-     "        return 1\n"
-     "    return n * fact(n - 1)"),
-    (re.compile(r"list\w*\s+files|\bls\b", re.I), "bash",
-     "Here's a bash command that lists the files in the current directory:",
-     "ls"),
-)
-
 
 class LearnCmdMixin:
     def _stock_held(self, text):
@@ -564,11 +520,6 @@ class LearnCmdMixin:
         fall through to raw JSON.) Unknown tasks return None and keep the
         honest abstain - no invented code.
         """
-        concept = python_concept(text)
-        if concept is not None:
-            # a known Python concept is answered with its explanation, not
-            # with a file that merely mentions it
-            return {"status": "smalltalk", "reply": concept["reply"]}
         m = EXPLAIN_CODE_RE.match(text)
         if m and m.group(1).strip():
             code = m.group(1).strip("\n")
@@ -601,20 +552,6 @@ class LearnCmdMixin:
             self._last_code = (lang, last[1])
             return {"status": "smalltalk",
                     "reply": "```%s\n%s\n```" % (lang, last[1])}
-        m = SHOW_CODE_RE.match(low)
-        if not m:
-            return None
-        task = m.group(2)
-        lang_match = CODE_LANG_RE.search(task)
-        wanted = (m.group(1) or "").lower() or (
-            lang_match.group(1).lower() if lang_match else None)
-        if wanted in ("sh", "shell"):
-            wanted = "bash"
-        for rx, lang, intro, code in CODE_SNIPPETS:
-            if rx.search(task) and (wanted is None or wanted == lang):
-                self._last_code = (lang, code)
-                return {"status": "smalltalk",
-                        "reply": "%s\n\n```%s\n%s\n```" % (intro, lang, code)}
         return None
 
     def _question_shaped(self, text):

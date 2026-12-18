@@ -185,13 +185,6 @@ _DOC_CODE_RE = re.compile(
     r"|\bthe\s+(?:bash\s+)?(?:manual|document|archive|docs|notes)\b"
     r"|\b(?:from|in)\s+the\s+(?:bash\s+)?file\b"
     r"|\bin\s+([\w][\w .\-]{0,60}?\.[\w]{1,5})\b", re.I)
-# the archive's manual examples are Bash; a query naming another
-# language must not be answered with a Bash example (16/12/2026)
-_DOC_BASH_LANG_RE = re.compile(r"\b(?:bash|shell|\bsh\b)\b", re.I)
-_DOC_NONBASH_LANG_RE = re.compile(
-    r"\b(?:python|javascript|typescript|ruby|perl|java|rust|golang|\bgo\b"
-    r"|php|swift|kotlin|c\+\+|c#|lua|haskell|erlang|elixir|scala|clojure"
-    r"|powershell|sql|html|css)\b", re.I)
 # the two shapes that are unambiguously asking to SEE code / a way of
 # doing something: for those, no example means an honest refusal; the
 # weaker "the manual" shape only wins when the archive really bears on
@@ -2331,19 +2324,11 @@ class DocsMixin:
         had ingested the Bash manual got silence from it.
         """
         import html as _html
-        from tools.py_notes import python_concept
-        concept = python_concept(text)
-        if concept is not None:
-            # a known Python concept is explained, never answered with the
-            # bare file name of a document that merely mentions it
-            return ("answer", concept["reply"], [("", "")])
         own = _docs_own_snippet_explanation(text)
         if own is not None:
             return own
         if not text or not _DOC_CODE_RE.search(text):
             return None
-        if _DOC_NONBASH_LANG_RE.search(text) and not _DOC_BASH_LANG_RE.search(text):
-            return None   # manual examples are Bash-only
         if HOW_WORKS_RE.match(text):
             return None   # "how does X work" belongs to the explain path
         strong = _DOC_CODE_STRONG_RE.search(text) is not None
@@ -2374,6 +2359,30 @@ class DocsMixin:
                     return s2
             return s
 
+        # the language the person asked for, normalized once: "py" and
+        # "python" are the same request, and a request naming a language
+        # must never be answered with a block in another one
+        _want = _DOC_WANTED_LANG_RE.search(text or "")
+        _want = _docs_snippet_lang("", _want.group(1)) if _want else ""
+
+        def _cand_lang(fname, payload, tag=""):
+            """The language of one candidate block: its fence tag when it
+            has one, else what the content looks like, else the file type."""
+            if tag:
+                return _docs_snippet_lang(payload, tag)
+            ext = os.path.splitext(str(fname))[1].lower()
+            if ext == ".py":
+                return "python"
+            if ext in (".sh", ".bash"):
+                return "bash"
+            lang = _docs_snippet_lang(payload)
+            if lang == "text":
+                # a block with no tag and no recognizable code: the file's
+                # own kind is the last honest signal (an HTML manual is a
+                # shell manual, a Markdown note is prose)
+                lang = _DOC_CODE_LANG.get(ext, lang)
+            return lang
+
         # 1. a named ingested file: quote it verbatim
         for path in (self.docs.get("files") or []):
             base = os.path.basename(str(path))
@@ -2392,6 +2401,8 @@ class DocsMixin:
                        ".rtf", ".xlsx"):
                 continue   # markup/binary: extraction below is the honest
                            # route for these (the manual lives here)
+            if _want and _DOC_CODE_LANG.get(ext, "text") != _want:
+                continue   # a text document is not the code language asked
             try:
                 raw = open(path, encoding="utf-8", errors="replace").read()
             except OSError:
@@ -2446,8 +2457,9 @@ class DocsMixin:
             if top is None or ss > top[0]:
                 top = (ss, tx, fname, body)
 
-        best = None        # (score, order, text_block, fname, heading)
-        cands = []         # (order, text_block, fname, heading, blow, btoks)
+        best = None        # (score, order, text_block, fname, heading, lang)
+        cands = []         # (order, text_block, fname, heading, blow, btoks,
+                           #  lang)
         try:
             ctx = (self.docs or {}).get("ctx") or {}
             doc_raw = ctx.get("doc") or b""
@@ -2469,7 +2481,7 @@ class DocsMixin:
             heading_re = re.compile(
                 r"<h[1-4][^>]*>(.*?)</h[1-4]>|"
                 r"^#{1,4}[ \t]+([^\n]+)", re.M | re.S)
-            fence_re = re.compile(r"```(?:\w*)\n(.*?)```", re.S)
+            fence_re = re.compile(r"```(\w*)\n(.*?)```", re.S)
             order = 0
             for fname, part in parts:
                 ext = os.path.splitext(fname)[1].lower()
@@ -2485,22 +2497,27 @@ class DocsMixin:
                 cand = []
                 if ext in (".html", ".htm"):
                     for m in _PRE_RE.finditer(part):
-                        cand.append((m.start(), _html.unescape(
-                            _TAG_RE.sub("", m.group(1)))))
+                        payload = _html.unescape(
+                            _TAG_RE.sub("", m.group(1)))
+                        cand.append((m.start(), payload, ""))
                 if ext in (".html", ".htm", ".md", ".txt"):
                     for m in fence_re.finditer(part):
-                        cand.append((m.start(), m.group(1)))
+                        cand.append((m.start(), m.group(2), m.group(1)))
                 if ext in (".py", ".sh", ".bash"):
                     body = part.split("\n", 1)[1] if "\n" in part else part
-                    cand.append((0, body))
-                events.extend((at, "b", raw) for at, raw in cand)
+                    cand.append((0, body, ""))
+                events.extend((at, "b", raw) for at, raw, _tag in cand)
                 events.sort(key=lambda e: e[0])
                 heading = ""
+                tags = {at: tag for at, _raw, tag in cand}
                 for _at, kind, payload in events:
                     if kind == "h":
                         if payload:
                             heading = payload[:80]
                         continue
+                    lang = _cand_lang(fname, payload, tags.get(_at, ""))
+                    if _want and lang != _want:
+                        continue   # never quote another language as the ask
                     order += 1
                     lines = [ln.rstrip() for ln in payload.splitlines()]
                     while lines and not lines[0].strip():
@@ -2512,18 +2529,20 @@ class DocsMixin:
                         continue
                     blow = text_block.lower()
                     cands.append((order, text_block, fname, heading, blow,
-                                  _DOC_WORD_RE.findall(blow)))
+                                  _DOC_WORD_RE.findall(blow), lang))
+        if _want and not any(c[6] == _want for c in cands):
+            return None    # the archive has nothing in the language asked
         if cands and qw:
             # inverse-document-frequency scoring: a query word that shows
             # up in most blocks ("file", "script") says nothing about which
             # block answers the question; a rare one does
             df = {w: 0 for w in qw}
-            for _o, _tb, _fn, _h, blow, btoks in cands:
+            for _o, _tb, _fn, _h, blow, btoks, _lang in cands:
                 for w in qw:
                     if _hit(w, blow, btoks):
                         df[w] += 1
             weight = {w: (len(cands) + 1) / (df[w] + 1) for w in qw}
-            for o, text_block, fname, heading, blow, btoks in cands:
+            for o, text_block, fname, heading, blow, btoks, lang in cands:
                 hits = sum(weight[w] for w in qw if _hit(w, blow, btoks))
                 hsum = 0.0
                 if heading:
@@ -2534,21 +2553,9 @@ class DocsMixin:
                     continue
                 score = hits + hsum
                 if best is None or (score, -o) > best[:2]:
-                    best = (score, -o, text_block, fname, heading)
+                    best = (score, -o, text_block, fname, heading, lang)
         if best is not None and (strong or best[0] >= 4.0):
-            _score, _ord, text_block, fname, heading = best
-            _want = _DOC_WANTED_LANG_RE.search(text or "")
-            _want = _want.group(1).lower() if _want else ""
-            _have = _DOC_CODE_LANG.get(
-                os.path.splitext(fname)[1].lower(), "bash")
-            if _want and _want != _have and re.search(
-                    r"\bexplain\b", text or "", re.I):
-                return ("answer",
-                        "I do not have a %s example for that in the "
-                        "manual — what I found is a %s example, and "
-                        "I will not pass it off as %s. From: %s." % (
-                            _want, _have, _want, fname),
-                        [("", "")])
+            _score, _ord, text_block, fname, heading, lang = best
             lines = text_block.splitlines()
             note = ""
             if len(lines) > 25:
@@ -2556,9 +2563,10 @@ class DocsMixin:
                 note = " (first 25 lines)"
             src = "%s > %s" % (fname, heading) if heading else fname
             block = "```%s\n%s\n```\n\nFrom %s%s." % (
-                _DOC_CODE_LANG.get(
-                    os.path.splitext(fname)[1].lower(), "bash"),
-                text_block, src, note)
+                lang, text_block, src, note)
+            # the block just shown is the one a later "put that in a fenced
+            # block" formats; the language travels with it
+            self._last_code = (lang, text_block)
             return ("answer", block, [("", fname)])
 
         # 3. no example: one-sentence refusal, closest construct cited
