@@ -17,11 +17,13 @@ Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
     python -m rebar_mcp_server.server --selftest # one record round trip
 """
 import argparse
+import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import tempfile
 import threading
@@ -56,6 +58,13 @@ MAX_LINE = int(os.environ.get("REBAR_MCP_MAX_LINE", str(16 * 1024 * 1024)))
 # cannot overflow the recursive walk and the serialiser that echo it.
 MAX_DEPTH = 64
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
+# Inbound files are copied before the engine sees them: the copy is what the
+# turn reads, so the path cannot be swapped between validation and use, and
+# the bytes kept are exactly the bytes hashed. The cap bounds one turn's
+# intake the way the HTTP upload path's REBAR_MAX_UPLOAD does.
+FILES_MAX_BYTES = int(os.environ.get("REBAR_MAX_UPLOAD",
+                                    str(64 * 1024 * 1024)))
+FILES_MAX_COUNT = 20
 
 
 def _flag(name):
@@ -153,6 +162,80 @@ def _check_open(cfg):
                 os.path.realpath(p) for p in allowed if p}:
             raise ValueError(
                 "registry_file is not this process's registry")
+
+
+def _stage_files(files):
+    """Copy inbound (name, path) uploads into one private read-only directory.
+
+    The MCP `files` argument names host paths directly, unlike the HTTP path
+    whose handle text carries a sha256 capability. Copying while hashing makes
+    the turn read exactly the bytes that were validated (no swap between check
+    and use), bounds the turn by {@link FILES_MAX_BYTES}, and leaves the
+    original path out of the engine's inbox. In strict mode every path must
+    also be inside a root this process serves, which is the containment the
+    HTTP path gets from its digest.
+    @param files - validated [name, path] pairs.
+    @returns ([(name, staged_path)], directory) - the caller removes the
+        directory after the turn.
+    @throws ValueError when a path is outside the served roots, is not a
+        regular file, or the turn exceeds the byte or count cap.
+    """
+    if not files:
+        return [], None
+    if len(files) > FILES_MAX_COUNT:
+        raise ValueError("at most %d files are accepted per turn"
+                         % FILES_MAX_COUNT)
+    roots = _allowed_roots() if STRICT else None
+    directory = tempfile.mkdtemp(prefix="rebar-mcp-files-")
+    staged = []
+    total = 0
+    try:
+        for index, (name, path) in enumerate(files):
+            if (not isinstance(name, str) or not name
+                    or name in (".", "..") or "\x00" in name
+                    or "/" in name or "\\" in name):
+                raise ValueError(
+                    "file name %r must be one plain name" % (name,))
+            if not isinstance(path, str) or not path or "\x00" in path:
+                raise ValueError("file %r has no readable path" % (name,))
+            if roots is not None:
+                real = _inside(path, roots)
+                if real is None:
+                    raise ValueError(
+                        "file %r is outside the roots this process serves"
+                        % (name,))
+            else:
+                real = os.path.realpath(path)
+            if not os.path.isfile(real):
+                raise ValueError("file %r is not a regular file" % (name,))
+            size = os.path.getsize(real)
+            if size > FILES_MAX_BYTES or total + size > FILES_MAX_BYTES:
+                raise ValueError(
+                    "files exceed the %d byte cap for one turn"
+                    % FILES_MAX_BYTES)
+            dest = os.path.join(directory, "%02d-%s" % (index, name))
+            digest = hashlib.sha256()
+            copied = 0
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as out, open(real, "rb") as src:
+                for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                    copied += len(chunk)
+                    if copied > FILES_MAX_BYTES:
+                        raise ValueError(
+                            "files exceed the %d byte cap for one turn"
+                            % FILES_MAX_BYTES)
+                    digest.update(chunk)
+                    out.write(chunk)
+            if copied != size:
+                raise ValueError(
+                    "file %r changed while it was being read" % (name,))
+            os.chmod(dest, 0o400)
+            total += copied
+            staged.append((name, dest))
+        return staged, directory
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
 # The registry this process started with. A session may name another file for
 # its own engine, but must not redirect the registry every other session reads.
 _STARTUP_REGISTRY = None
@@ -339,8 +422,15 @@ def tool_handle(args):
                     or not all(isinstance(x, str) and x for x in f)):
                 raise ValueError("files entries must be [name, path] strings")
             clean.append((f[0], f[1]))
-        kw["files"] = clean
-    return _result(ctl.handle(args.get("text") or "", **kw))
+        staged, directory = _stage_files(clean)
+        kw["files"] = staged
+    else:
+        directory = None
+    try:
+        return _result(ctl.handle(args.get("text") or "", **kw))
+    finally:
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
 
 
 def tool_open(args):
@@ -385,19 +475,38 @@ _METHOD_ALLOW = frozenset({
     "_docs_manifest_path", "_docs_modules", "_docs_code_example",
 })
 _ATTR_ALLOW = frozenset({
-    "tools", "user", "data", "docs", "plan", "registry", "REG",
+    "tools", "user", "data", "docs", "plan", "registry",
     "last_route_info", "learned_repairs", "REPAIR_LIMIT", "JOIN_STOP",
     "DOCS_MAX_FILES", "JOBS_MAX_PER_USER",
 }) | _METHOD_ALLOW
 _CLASS_ALLOW = frozenset({"decision_key"})
 
+#: Names that reach process-wide state or every workspace. They stay off the
+#: default strict surface: a deployment that needs one opts in by name
+#: (REBAR_MCP_METHOD_ALLOW / REBAR_MCP_ATTR_ALLOW) or as a class
+#: (REBAR_MCP_ALLOW_BROAD=1).
+_BROAD_METHOD_ALLOW = frozenset({"register_tool", "unregister_tool"})
+_BROAD_ATTR_ALLOW = frozenset({"REG"})
 
-def _allowed(name, builtin, env_name):
+#: Methods that read every workspace under the data root. One session is one
+#: workspace, so these are refused unless the deployment says it is an
+#: organisation server (REBAR_MCP_ALLOW_CROSS_USER=1) and allowlists the name.
+_CROSS_USER_METHODS = frozenset({
+    "consolidate", "consolidate_routines", "metrics", "_all_value_words",
+    "promote_word", "revoke_word",
+})
+
+
+def _allowed(name, builtin, env_name, broad=frozenset()):
     if not STRICT:
         return True
     extra = {part.strip() for part in os.environ.get(env_name, "").split(",")
              if part.strip()}
-    return name in builtin or name in extra
+    if name in extra:
+        return True
+    if name in broad:
+        return _flag("REBAR_MCP_ALLOW_BROAD")
+    return name in builtin
 
 
 def tool_call(args):
@@ -405,7 +514,13 @@ def tool_call(args):
     method = args.get("method")
     if not isinstance(method, str) or not method or method.startswith("__"):
         raise ValueError("method must be a plain name")
-    if not _allowed(method, _METHOD_ALLOW, "REBAR_MCP_METHOD_ALLOW"):
+    if (STRICT and method in _CROSS_USER_METHODS
+            and not _flag("REBAR_MCP_ALLOW_CROSS_USER")):
+        raise ValueError(
+            "method %r aggregates every workspace and is not available to "
+            "one session" % method)
+    if not _allowed(method, _METHOD_ALLOW, "REBAR_MCP_METHOD_ALLOW",
+                    _BROAD_METHOD_ALLOW):
         raise ValueError("method %r is not on this server's allowlist" % method)
     fn = getattr(ctl, method)
     out = fn(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
@@ -417,7 +532,8 @@ def tool_attr(args):
     name = args.get("name")
     if not isinstance(name, str) or not name or name.startswith("__"):
         raise ValueError("name must be a plain attribute")
-    if not _allowed(name, _ATTR_ALLOW, "REBAR_MCP_ATTR_ALLOW"):
+    if not _allowed(name, _ATTR_ALLOW, "REBAR_MCP_ATTR_ALLOW",
+                    _BROAD_ATTR_ALLOW):
         raise ValueError("attribute %r is not on this server's allowlist" % name)
     value = getattr(ctl, name)
     if callable(value):

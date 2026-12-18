@@ -89,6 +89,50 @@ try:
     gate("a malformed files entry is refused",
          (r.get("result") or {}).get("isError") is True, r)
 
+    staged, staged_dir = server._stage_files([["a.txt", __file__]])
+    gate("an upload is copied, not passed through",
+         staged[0][1] != __file__ and os.path.isfile(staged[0][1]),
+         staged)
+    gate("the staged copy is read-only",
+         (os.stat(staged[0][1]).st_mode & 0o777) == 0o400,
+         oct(os.stat(staged[0][1]).st_mode))
+    with open(staged[0][1], "rb") as fh:
+        gate("the staged bytes are the source bytes",
+             fh.read() == open(__file__, "rb").read())
+    import shutil
+    shutil.rmtree(staged_dir, ignore_errors=True)
+    gate("the staged copy is removed with its directory",
+         not os.path.exists(staged[0][1]))
+    cap = server.FILES_MAX_BYTES
+    server.FILES_MAX_BYTES = 4
+    try:
+        try:
+            server._stage_files([["a.txt", __file__]])
+            refused = False
+        except ValueError:
+            refused = True
+        gate("an upload past the byte cap is refused", refused)
+    finally:
+        server.FILES_MAX_BYTES = cap
+
+    old_strict = server.STRICT
+    server.STRICT = True
+    try:
+        gate("a broad method is off by default",
+             not server._allowed("register_tool", server._METHOD_ALLOW,
+                                 "REBAR_MCP_METHOD_ALLOW",
+                                 server._BROAD_METHOD_ALLOW))
+        os.environ["REBAR_MCP_ALLOW_BROAD"] = "1"
+        try:
+            gate("a broad method is opt-in",
+                 server._allowed("register_tool", server._METHOD_ALLOW,
+                                 "REBAR_MCP_METHOD_ALLOW",
+                                 server._BROAD_METHOD_ALLOW))
+        finally:
+            os.environ.pop("REBAR_MCP_ALLOW_BROAD", None)
+    finally:
+        server.STRICT = old_strict
+
     # A session argument must not replace a policy the deployment configured.
     deny = os.path.join(root, "deny.json")
     with open(deny, "w") as fh:
