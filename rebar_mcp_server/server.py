@@ -58,11 +58,18 @@ def _controller(cfg):
         # the caller redirected the registry (tests, benches, an isolated
         # deployment); align this process before constructing the engine
         _shared.REG = reg_file
+    policy = cfg.get("policy")
+    if cfg.get("policy_env"):
+        # A policy object cannot cross the MCP wire; the server child inherits
+        # the same REBAR_POLICY/REBAR_POLICY_FILE environment, so load it here
+        # instead of letting SafePolicy fail closed on a repr string.
+        from core_py import rebar_access
+        policy = rebar_access.load_policy()
     return engine.ToolCtl(
         user=cfg.get("user") or "default",
         data=cfg.get("data"),
         registry=cfg.get("registry"),
-        policy=cfg.get("policy"),
+        policy=policy,
         hooks=(),
     )
 
