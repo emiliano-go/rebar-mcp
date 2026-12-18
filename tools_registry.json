@@ -96,7 +96,14 @@
     ]
    ],
    "version": "1.0",
-   "description": "Meetings and appointments, with a person, a date, a time and a place."
+   "description": "Meetings and appointments, with a person, a date, a time and a place.",
+   "required": [
+    "date",
+    "time"
+   ],
+   "person_fields": [
+    "who"
+   ]
   },
   {
    "name": "expenses",
@@ -188,7 +195,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Money spent, by item and amount, with the date it was spent."
+   "description": "Money spent, by item and amount, with the date it was spent.",
+   "required": [
+    "amount"
+   ]
   },
   {
    "name": "shopping",
@@ -280,19 +290,26 @@
      "destructive"
     ]
    },
-    "phrasing": [
-     [
-      "add {item} to my shopping list",
-      {}
-     ],
-     [
-      "remove {item} from my shopping list",
-      {}
-     ]
+   "phrasing": [
+    [
+     "add {item} to my shopping list",
+     {}
     ],
+    [
+     "remove {item} from my shopping list",
+     {}
+    ]
+   ],
    "version": "1.0",
    "description": "Items to buy, one line per item.",
-   "set_like": true
+   "set_like": true,
+   "on_hand": {
+    "label": "shopping list",
+    "preposition": "on",
+    "quantity_fields": [
+     "qty"
+    ]
+   }
   },
   {
    "name": "contacts",
@@ -352,7 +369,11 @@
     ]
    ],
    "version": "1.0",
-   "description": "People, with birthdays and the city they live in."
+   "description": "People, with birthdays and the city they live in.",
+   "person_fields": [
+    "title"
+   ],
+   "surname_after_noun": true
   },
   {
    "name": "issues",
@@ -427,7 +448,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Bugs and tasks, with an assignee and a due date."
+   "description": "Bugs and tasks, with an assignee and a due date.",
+   "person_fields": [
+    "assignee"
+   ]
   },
   {
    "name": "invoices",
@@ -573,7 +597,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Deals in progress, with the contact and the value on the table."
+   "description": "Deals in progress, with the contact and the value on the table.",
+   "person_fields": [
+    "contact"
+   ]
   },
   {
    "name": "inventory",
@@ -647,7 +674,14 @@
     ]
    ],
    "version": "1.0",
-   "description": "Things owned, by quantity, with where they are kept."
+   "description": "Things owned, by quantity, with where they are kept.",
+   "on_hand": {
+    "label": "inventory",
+    "preposition": "in",
+    "quantity_fields": [
+     "qty"
+    ]
+   }
   },
   {
    "name": "books",
@@ -813,7 +847,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Medicine taken, with the time it was taken."
+   "description": "Medicine taken, with the time it was taken.",
+   "required": [
+    "time"
+   ]
   },
   {
    "name": "subscriptions",
@@ -1110,7 +1147,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Messages to send or already sent, with the recipient."
+   "description": "Messages to send or already sent, with the recipient.",
+   "person_fields": [
+    "recipient"
+   ]
   },
   {
    "name": "facts",
@@ -1431,14 +1471,17 @@
     [
      "create a quote for {title}",
      {
-      "contact": "contact {v}",
+      "contact": "with {v}",
       "amount": "amount {v}",
       "due": "due {v}"
      }
     ]
    ],
    "version": "1.0",
-   "description": "Estimates sent, with client, amount and expiry; done once accepted."
+   "description": "Estimates sent, with client, amount and expiry; done once accepted.",
+   "person_fields": [
+    "contact"
+   ]
   },
   {
    "name": "payments",
@@ -1565,7 +1608,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Projects with an owner and a deadline."
+   "description": "Projects with an owner and a deadline.",
+   "person_fields": [
+    "owner"
+   ]
   },
   {
    "name": "employees",
@@ -1626,7 +1672,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "People who work here, with their role and start date."
+   "description": "People who work here, with their role and start date.",
+   "person_fields": [
+    "title"
+   ]
   },
   {
    "name": "leave",
@@ -1817,7 +1866,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Agreements signed, with the other party, value and expiry; done once signed."
+   "description": "Agreements signed, with the other party, value and expiry; done once signed.",
+   "person_fields": [
+    "party"
+   ]
   },
   {
    "name": "assets",
@@ -1881,7 +1933,14 @@
     ]
    ],
    "version": "1.0",
-   "description": "Equipment owned, where it lives and how many; done once disposed of."
+   "description": "Equipment owned, where it lives and how many; done once disposed of.",
+   "on_hand": {
+    "label": "assets",
+    "preposition": "in",
+    "quantity_fields": [
+     "qty"
+    ]
+   }
   },
   {
    "name": "campaigns",
@@ -2009,7 +2068,10 @@
     ]
    ],
    "version": "1.0",
-   "description": "Objectives with an owner and a deadline; done once met."
+   "description": "Objectives with an owner and a deadline; done once met.",
+   "person_fields": [
+    "owner"
+   ]
   }
  ],
  "surfaces": {
