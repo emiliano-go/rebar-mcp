@@ -121,6 +121,30 @@ try:
                    session=sid, session_token=stoken)
     gate("the owner of the session can use it", not got["isError"], body(got))
 
+    served = os.path.join(DATA, "upload-note.txt")
+    with open(served, "w", encoding="utf-8") as fh:
+        fh.write("hello from the served root")
+    got = mcp.tool("rebar_handle", text="read that file", session=sid,
+                   session_token=stoken,
+                   files=[["upload-note.txt", served]])
+    gate("a file inside the served roots is accepted",
+         not got["isError"], body(got))
+    gate("its contents are read back",
+         "hello from the served root" in json.dumps(structured(got)),
+         body(got))
+
+    got = mcp.tool("rebar_handle", text="read that file", session=sid,
+                   session_token=stoken,
+                   files=[["hostname", "/etc/hostname"]])
+    gate("a file outside the served roots is refused",
+         got["isError"] and "outside" in body(got), body(got))
+
+    got = mcp.tool("rebar_handle", text="read that file", session=sid,
+                   session_token=stoken,
+                   files=[["../escape.txt", served]])
+    gate("a path-shaped file name is refused",
+         got["isError"] and "plain name" in body(got), body(got))
+
     got = mcp.tool("rebar_close_session", session=sid)
     gate("a session cannot be closed without its token", got["isError"], body(got))
     got = mcp.tool("rebar_handle", text="show my shopping list",
@@ -153,6 +177,21 @@ try:
     got = mcp.tool("rebar_engine_call", session=sid, session_token=stoken,
                    method="_pending_write_all", args=[])
     gate("a non-allowlisted method is refused",
+         got["isError"] and "allowlist" in body(got), body(got))
+
+    got = mcp.tool("rebar_engine_call", session=sid, session_token=stoken,
+                   method="register_tool", args=[])
+    gate("a process-wide registry method is off by default",
+         got["isError"] and "allowlist" in body(got), body(got))
+
+    got = mcp.tool("rebar_engine_call", session=sid, session_token=stoken,
+                   method="consolidate")
+    gate("cross-user aggregation is refused",
+         got["isError"] and "aggregates" in body(got), body(got))
+
+    got = mcp.tool("rebar_engine_attr", session=sid, session_token=stoken,
+                   name="REG")
+    gate("the process-wide registry path is off by default",
          got["isError"] and "allowlist" in body(got), body(got))
 
     got = mcp.tool("rebar_engine_attr", session=sid, session_token=stoken,
