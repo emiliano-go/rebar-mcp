@@ -530,7 +530,8 @@ class LearnCmdMixin:
                 return {"status": "done", "tool": "learn",
                         "action": "session_context",
                         "session": sid or "",
-                        "reply": "no earlier turns in this session yet"}
+                        "reply": "no earlier turns recorded in this "
+                                 "session yet"}
             lines = ["%s: %s" % (role, t) for role, t in turns]
             return {"status": "done", "tool": "learn",
                     "action": "session_context",
