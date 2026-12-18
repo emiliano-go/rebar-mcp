@@ -2620,6 +2620,18 @@ class DocsMixin:
                     "detail": "the document archive refused the ingest (%s). "
                               "Repair the archive (rebar-organ init into a "
                               "fresh directory) and try again." % _why}
+        # The document context window and the retrieval count are harness
+        # settings, and the organ is a layer below the harness: it takes them
+        # as plain data on ctx (consumer_text.ranked_spans) instead of
+        # importing core_py. A missing settings module leaves the organ's own
+        # 16k/section defaults in place rather than failing an ingest.
+        try:
+            from core_py import harness_caps
+            ctx["document_context_budget"] = harness_caps.document_window(
+                self.data)
+            ctx["retrieval_k"] = harness_caps.get("retrieval_k", self.data)
+        except Exception:
+            pass
         # a re-ingest replaces the archive: close the previous organ first
         self._docs_drop()
         self.docs = {"doc": doc, "L": L, "ctx": ctx, "files": kept,
