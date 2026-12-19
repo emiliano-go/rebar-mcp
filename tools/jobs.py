@@ -38,13 +38,14 @@ class JobsMixin:
             return True
         day = now.strftime("%Y-%m-%d")
         n = 0
-        for line in open(jp):
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if r.get("job") == job["id"] and r.get("ts", "").startswith(day):
-                n += 1
+        with open(jp, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("job") == job["id"] and r.get("ts", "").startswith(day):
+                    n += 1
         return n < job.get("budget", 12)
 
     def _job_render(self, job, now):
@@ -128,7 +129,7 @@ class JobsMixin:
         ddir = os.path.join(self.data, "digests", jid or "job")
         os.makedirs(ddir, exist_ok=True)
         fp = os.path.join(ddir, now.strftime("%Y-%m-%d_%H%M") + ".txt")
-        with open(fp, "w") as f:
+        with open(fp, "w", encoding="utf-8") as f:
             f.write(text + "\n")
         jsonl.append(os.path.join(self.data, "jobs_journal.jsonl"),
                      {"ts": now.isoformat(timespec="seconds"),
