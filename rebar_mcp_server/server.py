@@ -31,6 +31,7 @@ import uuid
 
 from . import paths as _paths
 from .orgs import org_of_workspace
+from tools import chart_tool
 
 # The server owns the shipped contract: point the rules layer at its registry
 # and archives before anything imports core_py.shared (which reads them once).
@@ -714,6 +715,12 @@ def tool_list_tools(args):
     return {"tools": _result(getattr(ctl, "tools", {}))}
 
 
+def tool_chart(args):
+    """Aggregate structured data and render a validated Mermaid chart."""
+    ctl = _session_arg(args)
+    return _result(chart_tool.chart_for(ctl, args))
+
+
 def _args(raw):
     if raw is None:
         return ()
@@ -829,6 +836,63 @@ _ENGINE_TOOLS = [
             "session": {"type": "string"},
             "session_token": {"type": "string"}}},
     },
+    {
+        "name": "rebar_chart",
+        "description": (
+            "Aggregate structured data and render a Mermaid chart with data "
+            "labels. The source is inline CSV/TSV/JSON/XML, a row list, an "
+            "owner-scoped file, or a read-only SQL query over a connected "
+            "database. The aggregate picks a dimension or time bucket, a "
+            "measure and a fold; the chart picks bar/line/pie/table, "
+            "validates the Mermaid, and falls back to a labelled table when "
+            "the requested chart cannot be drawn. Returns the Mermaid, the "
+            "labels/series it was built from, a table, notes and timing."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "object",
+                    "description": ("{kind: inline|rows|file|database, ...}. "
+                                    "inline: data + format; rows: rows; "
+                                    "file: path (inside the workspace) + "
+                                    "format; database: name (a connected "
+                                    "database) or path, plus sql or table "
+                                    "and params"),
+                    "properties": {
+                        "kind": {"type": "string",
+                                 "enum": ["inline", "rows", "file",
+                                          "database"]},
+                        "data": {"type": "string"},
+                        "format": {"type": "string"},
+                        "rows": {"type": "array", "items": {"type": "object"}},
+                        "path": {"type": "string"},
+                        "name": {"type": "string"},
+                        "sql": {"type": "string"},
+                        "table": {"type": "string"},
+                        "params": {"type": "array"},
+                    },
+                },
+                "aggregate": {
+                    "type": "object",
+                    "description": ("{group_by, time, bucket, series, "
+                                    "value, agg, sort, limit}. agg is sum, "
+                                    "count, mean, min, max or median; "
+                                    "bucket is day, week, month, quarter or "
+                                    "year; group_by is a column or list."),
+                },
+                "chart": {
+                    "type": "object",
+                    "description": ("{type: auto|bar|line|pie|table, title, "
+                                    "unit, precision, data_labels, limit}."),
+                },
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+            },
+            "required": ["source"],
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
+    },
 ]
 
 _ENGINE_DISPATCH = {
@@ -839,6 +903,7 @@ _ENGINE_DISPATCH = {
     "rebar_engine_attr": tool_attr,
     "rebar_engine_class": tool_class,
     "rebar_list_tools": tool_list_tools,
+    "rebar_chart": tool_chart,
 }
 
 

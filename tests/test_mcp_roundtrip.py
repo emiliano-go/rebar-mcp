@@ -178,6 +178,34 @@ r = turn("how much sales by product")
 gate("database answers", r.get("status") == "done" and
      "gadget: 900" in str(r.get("answer")), str(r.get("answer"))[:120])
 
+# --- data-driven chart -----------------------------------------------------
+r = m.tool("rebar_chart", session=sid,
+           source={"kind": "database", "name": "sales",
+                   "sql": "select region, sum(amount) as total from sales "
+                          "group by region"},
+           aggregate={"group_by": "region", "value": "total", "agg": "sum"},
+           chart={"type": "bar"})
+gate("chart draws from a connected database",
+     r.get("status") == "done" and r["chart"]["valid"]
+     and set(r["chart"]["labels"]) == {"US", "EU"}, r.get("chart", {}).get("labels"))
+r = m.tool("rebar_chart", session=sid,
+           source={"kind": "inline",
+                   "data": "month,revenue\n2026-01,10\n2026-02,15\n"
+                           "2026-03,7\n", "format": "csv"},
+           aggregate={"time": "month", "value": "revenue", "agg": "sum"},
+           chart={"type": "line"})
+gate("chart draws a time series",
+     r.get("status") == "done" and r["chart"]["type"] == "line"
+     and r["chart"]["series"][0]["values"] == [10.0, 15.0, 7.0],
+     r.get("chart", {}).get("series"))
+try:
+    m.tool("rebar_chart", session=sid,
+           source={"kind": "database", "name": "sales",
+                   "sql": "drop table sales"})
+    gate("chart refuses a write", False)
+except RuntimeError as exc:
+    gate("chart refuses a write", "SELECT" in str(exc), exc)
+
 # --- uploaded XML business answer ------------------------------------------
 xml = os.path.join(DATA, "orders.xml")
 with open(xml, "w", encoding="utf-8") as fh:
