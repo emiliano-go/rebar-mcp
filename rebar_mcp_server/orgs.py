@@ -8,9 +8,12 @@ One data root holds every person and every organisation:
     <root>/orgs/<org>/members.json  uid -> role
     <root>/orgs/<org>/invites.json  hashed invite codes
     <root>/orgs/<org>/settings.json harness caps (written by core_py.harness_caps)
-    <root>/orgs/<org>/secrets.json  organisation secrets, 0600, never returned
-    <root>/orgs/<org>/audit.jsonl   append-only activity, no request text
+    <root>/orgs/<org>/secrets.json  sealed organisation secrets, 0600
+    <root>/orgs/<org>/audit.jsonl   hash-chained activity, no request text
+    <root>/orgs/<org>/audit-base.json  retention checkpoint (seq + hash)
     <root>/orgs/<org>/usage.json    turn counters for quota enforcement
+    <root>/audit-anchors/<org>.jsonl   audit head checkpoints (outside orgs/)
+    <root>/keys/                   machine keys, 0600 in a 0700 directory
 
 The organisation's shared workspace is an ordinary workspace principal named
 ``org-<org>``. That is what makes organisation scope real for every subsystem
@@ -136,7 +139,7 @@ def org_binding_allowed(root, uid, org):
     members = _read_json(os.path.join(base, "members.json"), {})
     rows = members.get("members") if isinstance(members, dict) else None
     return (isinstance(rows, dict) and str(uid) in rows) \
-        or is_platform_admin(uid)
+        or is_platform_admin(uid, root)
 
 
 def slugify(name, fallback="org"):
@@ -295,7 +298,12 @@ class OrgStore:
         return path
 
     def workspace_dir(self, org):
-        return os.path.join(self.root, "users", org_workspace(org))
+        users_root = os.path.join(self.root, "users")
+        path = os.path.join(users_root, org_workspace(org))
+        if _inside(path, users_root) is None:
+            raise OrgError("invalid_org",
+                           "the organisation workspace leaves the data root")
+        return path
 
     def _org_path(self, org, name):
         return os.path.join(self.org_dir(org), name)
@@ -361,13 +369,107 @@ class OrgStore:
         return _read_json_strict(self._org_path(org, "secrets.json"), {},
                                  "the organisation's secrets file")
 
+    def _secrets_key(self, org):
+        from . import org_secrets
+        return org_secrets.load_key(self.root, org)
+
+    def _load_secrets(self, org):
+        """The organisation's secrets in the clear, migrating plaintext.
+
+        The caller holds the organisation lock. A value that is already an
+        envelope is authenticated and decrypted; a bare string is a legacy
+        plaintext value and is sealed before this returns. Anything else is a
+        corrupt store and refuses: there is no "treat it as plaintext" path.
+        """
+        from . import org_secrets
+        try:
+            raw = self._read_secrets_for_write(org)
+            key = self._secrets_key(org)
+            entries = [(str(name), value) for name, value in raw.items()
+                       if SECRET_NAME_RE.match(str(name))]
+            has_envelope = any(org_secrets.is_envelope(v)
+                               for _n, v in entries)
+            has_plaintext = any(isinstance(v, str) for _n, v in entries)
+            if has_envelope and has_plaintext:
+                # A mixed file means a partial migration or an edit by hand.
+                # Guessing which half is real would turn an injected plaintext
+                # value into a trusted secret; refuse both halves instead.
+                raise OrgError("store_corrupt",
+                               "the organisation's secrets file mixes "
+                               "encrypted and plaintext entries")
+            values, migrated = {}, 0
+            for name, value in entries:
+                if isinstance(value, str):
+                    values[name] = value
+                    migrated += 1
+                elif org_secrets.is_envelope(value):
+                    values[name] = org_secrets.unseal(
+                        key, value, org_secrets.aad(org, name))
+                else:
+                    raise OrgError("store_corrupt",
+                                   "the organisation's secrets file is not a "
+                                   "secret map")
+        except org_secrets.SecretError as exc:
+            # One refusal shape for every caller: a key that cannot decrypt
+            # is an error, never a value read as plaintext.
+            raise OrgError(exc.code, exc.message) from None
+        if migrated:
+            self._write_secrets(org, values, key=key)
+            self._audit(org, "secret.migrate", "system", None,
+                        {"count": migrated})
+        return values
+
+    def _write_secrets(self, org, values, key=None):
+        from . import org_secrets
+        try:
+            key = key or self._secrets_key(org)
+            sealed = {}
+            for name, value in values.items():
+                sealed[name] = org_secrets.seal(
+                    key, value, org_secrets.aad(org, name))
+        except org_secrets.SecretError as exc:
+            raise OrgError(exc.code, exc.message) from None
+        _atomic_json(self._org_path(org, "secrets.json"), sealed, mode=0o600)
+
     def _read_usage_for_write(self, org):
         return _read_json_strict(self._org_path(org, "usage.json"), {},
                                  "the organisation's usage file")
 
     def _write_members(self, org, members):
-        _atomic_json(self._org_path(org, "members.json"),
-                     {"version": 1, "members": members})
+        # The version is the membership epoch: every cache that resolves a
+        # person's role keys on it, so a removal must never leave an old
+        # answer readable. Bumping on every write is what makes that true
+        # even when the writer forgot to pass an intent flag.
+        path = self._org_path(org, "members.json")
+        prev = _read_json(path, {})
+        version = 1
+        if isinstance(prev, dict):
+            try:
+                version = int(prev.get("version") or 0) + 1
+            except (TypeError, ValueError):
+                version = 1
+        _atomic_json(path, {"version": version, "members": members,
+                            "updated": _now()})
+
+    def membership_epoch(self, org):
+        """A value that changes whenever membership does, for cache keys.
+
+        The stored version is authoritative for files written by this code;
+        the stat fields cover a legacy members.json that predates it (a
+        hand-edited file must also invalidate a cached role).
+        """
+        try:
+            path = self._org_path(org, "members.json")
+            st = os.stat(path)
+        except (OSError, OrgError):
+            return (0, 0, 0)
+        doc = _read_json(path, {})
+        raw = doc.get("version") if isinstance(doc, dict) else None
+        try:
+            version = int(raw or 0)
+        except (TypeError, ValueError):
+            version = 0
+        return (version, st.st_mtime_ns, st.st_size)
 
     def _write_invites(self, org, invites):
         _atomic_json(self._org_path(org, "invites.json"),
@@ -397,7 +499,7 @@ class OrgStore:
         doc = doc or self._read_org(org)
         members = members if members is not None else self._read_members(org)
         role = self._member_role(members, actor)
-        platform = is_platform_admin(actor)
+        platform = is_platform_admin(actor, self.root)
         if role is None and platform:
             return "owner"
         if role is None:
@@ -409,17 +511,28 @@ class OrgStore:
 
     # -- audit ---------------------------------------------------------
     def _audit(self, org, event, actor, target=None, detail=None):
+        from . import org_audit
         row = {"ts": _now(), "event": str(event), "actor": str(actor or ""),
                "target": None if target is None else str(target),
                "detail": _clean_detail(detail or {})}
         path = self._org_path(org, "audit.jsonl")
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        line = json.dumps(row, sort_keys=True) + "\n"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.write(fd, line.encode("utf-8"))
-        finally:
-            os.close(fd)
+        base_path = self._org_path(org, "audit-base.json")
+        # The chain needs read-head-then-append to be one critical section.
+        # A dedicated lock (not the organisation lock) keeps this safe even
+        # when a caller already holds the latter.
+        with _file_lock(self._org_path(org, ".audit.lock")):
+            try:
+                chained = org_audit.append(path, row,
+                                           base=org_audit.read_base(base_path))
+            except org_audit.AuditError as exc:
+                raise OrgError("audit_unavailable", exc.message) from None
+            try:
+                org_audit.Anchor(self.root, org).append(
+                    chained["seq"], chained["hash"], kind="head",
+                    ts=chained.get("ts"))
+            except org_audit.AuditError as exc:
+                raise OrgError("audit_unavailable", exc.message) from None
+        return chained
 
     def _audit_rows(self, org, limit=50):
         path = self._org_path(org, "audit.jsonl")
@@ -440,6 +553,7 @@ class OrgStore:
     def audit(self, org, actor, limit=50):
         try:
             self._require(org, actor, "admin")
+            self._audit(org, "audit.read", actor, org, {"surface": "audit"})
             return {"ok": True, "org": org, "events": self._audit_rows(org, limit)}
         except OrgError as exc:
             return exc.payload()
@@ -448,6 +562,7 @@ class OrgStore:
         """What members may see: the shape of activity, details only for admins."""
         try:
             role = self._require(org, actor)
+            self._audit(org, "audit.read", actor, org, {"surface": "activity"})
             rows = self._audit_rows(org, limit)
             if ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
                 rows = [{"ts": r.get("ts"), "event": r.get("event"),
@@ -456,6 +571,74 @@ class OrgStore:
             return {"ok": True, "org": org, "role": role, "events": rows}
         except OrgError as exc:
             return exc.payload()
+
+    # -- audit integrity and retention ---------------------------------
+    def verify_audit(self, org, actor):
+        """Recompute the chain and compare it with the external anchor."""
+        from . import org_audit
+        try:
+            self._require(org, actor, "admin")
+            path = self._org_path(org, "audit.jsonl")
+            base_path = self._org_path(org, "audit-base.json")
+            with _file_lock(self._org_path(org, ".audit.lock")):
+                got = org_audit.verify(path, org_audit.Anchor(self.root, org),
+                                       base_path=base_path)
+        except OrgError as exc:
+            return exc.payload()
+        except org_audit.AuditError as exc:
+            return exc.payload()
+        self._audit(org, "audit.verify", actor, org,
+                    {"rows": got["rows"], "seq": got["seq"],
+                     "head": str(got.get("head"))[:16]})
+        return dict(got, org=org)
+
+    def prune_audit(self, org, actor, days=None):
+        """Apply the organisation's audit retention, keeping a verified base.
+
+        Deleting audit rows is itself an administrative act: it is refused
+        for non-admins, the base checkpoint is anchored before anything is
+        deleted, and the prune leaves its own audit row on the new chain.
+        """
+        from . import org_audit
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                doc = self._read_org(org)
+                if days is None:
+                    days = ((doc.get("settings") or {}).get(
+                        "audit_retention_days")
+                        or os.environ.get(org_audit.RETENTION_ENV))
+                try:
+                    days = int(days)
+                except (TypeError, ValueError):
+                    return OrgError(
+                        "invalid_retention",
+                        "set audit_retention_days (or pass days) to a number "
+                        "of days").payload()
+                if days < 1 or days > 36500:
+                    return OrgError("invalid_retention",
+                                    "retention must be 1-36500 days").payload()
+            path = self._org_path(org, "audit.jsonl")
+            base_path = self._org_path(org, "audit-base.json")
+            with _file_lock(self._org_path(org, ".audit.lock")):
+                try:
+                    anchor = org_audit.Anchor(self.root, org)
+                    base = org_audit.prune(
+                        path, base_path, days,
+                        on_base=lambda row: anchor.append(
+                            row["seq"], row["hash"], kind="base",
+                            ts=row.get("ts")))
+                except org_audit.AuditError as exc:
+                    return exc.payload()
+            if base is None:
+                return {"ok": True, "org": org, "pruned": 0,
+                        "retention_days": days}
+        except OrgError as exc:
+            return exc.payload()
+        self._audit(org, "audit.prune", actor, org,
+                    {"days": days, "base_seq": base["seq"]})
+        return {"ok": True, "org": org, "retention_days": days,
+                "base_seq": base["seq"], "base_hash": base["hash"]}
 
     def directory(self, actor):
         """Every workspace account this install knows, for a platform admin.
@@ -467,7 +650,7 @@ class OrgStore:
         same platform-admin check that guards ``orgs?all=1`` guards it here;
         a person's email is their own profile field and never another's guess.
         """
-        if not is_platform_admin(actor):
+        if not is_platform_admin(actor, self.root):
             return OrgError("forbidden",
                             "only a platform admin may list every user"
                             ).payload()
@@ -503,7 +686,7 @@ class OrgStore:
                          else None) or uid,
                 "email": (prof.get("email") if isinstance(prof, dict)
                           else None) or "",
-                "role": "admin" if is_platform_admin(uid) else "member",
+                "role": "admin" if is_platform_admin(uid, self.root) else "member",
                 "status": "active",
                 "orgs": sorted(memberships.get(uid, [])),
             })
@@ -560,12 +743,12 @@ class OrgStore:
             if actor is None and not all_orgs:
                 return {"ok": False, "code": "forbidden",
                         "error": "an authenticated person is required"}
-            if all_orgs and is_platform_admin(actor):
+            if all_orgs and is_platform_admin(actor, self.root):
                 role = "platform_admin"
             else:
                 members = self._read_members(org)
                 role = self._member_role(members, actor)
-                if role is None and is_platform_admin(actor):
+                if role is None and is_platform_admin(actor, self.root):
                     role = "platform_admin"
                 else:
                     role = self._require(org, actor, doc=doc,
@@ -581,7 +764,7 @@ class OrgStore:
         if not valid_uid(actor):
             return {"ok": False, "code": "forbidden",
                     "error": "an authenticated person is required"}
-        admin = all_orgs and is_platform_admin(actor)
+        admin = all_orgs and is_platform_admin(actor, self.root)
         out = []
         try:
             names = sorted(os.listdir(self.orgs_root))
@@ -1004,14 +1187,34 @@ class OrgStore:
                     doc["join_mode"] = mode
                     changed.append("join_mode")
                 settings = dict(doc.get("settings") or {})
-                for key in ("default_scope",):
+                for key in ("default_scope", "audit_retention_days"):
                     if key in patch:
-                        value = str(patch.get(key) or "")
+                        value = patch.get(key)
+                        if key == "default_scope":
+                            value = str(value or "")
                         if key == "default_scope" and value not in (
                                 "personal", "org"):
                             return OrgError("invalid_settings",
                                             "default_scope must be personal or org"
                                             ).payload()
+                        if key == "audit_retention_days":
+                            try:
+                                days = int(value)
+                            except (TypeError, ValueError):
+                                return OrgError(
+                                    "invalid_settings",
+                                    "audit_retention_days must be a whole "
+                                    "number").payload()
+                            if days < 0 or days > 36500:
+                                return OrgError(
+                                    "invalid_settings",
+                                    "audit_retention_days is out of range"
+                                ).payload()
+                            if days == 0:
+                                settings.pop(key, None)
+                                changed.append(key)
+                                continue
+                            value = days
                         settings[key] = value
                         changed.append(key)
                 quota = dict(doc.get("quota") or {})
@@ -1061,14 +1264,14 @@ class OrgStore:
 
     def secrets_list(self, org, actor):
         try:
-            self._require(org, actor, "admin")
-            data = _read_json(self._org_path(org, "secrets.json"), {})
-            rows = [{"name": name, "set": bool(value),
-                     "length": len(str(value))}
-                    for name, value in sorted(data.items())
-                    if SECRET_NAME_RE.match(str(name))]
-            return {"ok": True, "org": org, "secrets": rows,
-                    "note": "values are write-only"}
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                data = self._load_secrets(org)
+                rows = [{"name": name, "set": bool(value),
+                         "length": len(str(value))}
+                        for name, value in sorted(data.items())]
+                return {"ok": True, "org": org, "secrets": rows,
+                        "note": "values are write-only"}
         except OrgError as exc:
             return exc.payload()
 
@@ -1084,10 +1287,9 @@ class OrgStore:
         try:
             with _file_lock(self._lock_path(org)):
                 self._require(org, actor, "admin")
-                path = self._org_path(org, "secrets.json")
-                data = self._read_secrets_for_write(org)
+                data = self._load_secrets(org)
                 data[name] = value
-                _atomic_json(path, data, mode=0o600)
+                self._write_secrets(org, data)
                 self._audit(org, "secret.set", actor, name, {})
                 return {"ok": True, "org": org, "name": name, "set": True}
         except OrgError as exc:
@@ -1098,15 +1300,61 @@ class OrgStore:
         try:
             with _file_lock(self._lock_path(org)):
                 self._require(org, actor, "admin")
-                path = self._org_path(org, "secrets.json")
-                data = self._read_secrets_for_write(org)
+                data = self._load_secrets(org)
                 if name not in data:
                     return OrgError("not_found",
                                     "no such secret").payload()
                 del data[name]
-                _atomic_json(path, data, mode=0o600)
+                self._write_secrets(org, data)
                 self._audit(org, "secret.delete", actor, name, {})
                 return {"ok": True, "org": org, "name": name, "deleted": True}
+        except OrgError as exc:
+            return exc.payload()
+
+    def secret_value(self, org, actor, name):
+        """Read one secret in the clear for a trusted consumer.
+
+        Never exposed on the model surface: a value is for a tool that needs
+        it, and the access is an audit event like every other org action.
+        """
+        name = str(name or "")
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                data = self._load_secrets(org)
+                if name not in data:
+                    return OrgError("not_found", "no such secret").payload()
+                value = data[name]
+                self._audit(org, "secret.access", actor, name,
+                            {"audience": "direct"})
+                return {"ok": True, "org": org, "name": name, "value": value}
+        except OrgError as exc:
+            return exc.payload()
+
+    def secret_lease(self, org, actor, name, audience="tool", ttl_s=60):
+        """A short-lived value for the tool named by ``audience``.
+
+        The audit row records who, what and for which audience - never the
+        value. The lease is advisory in Phase 0 (the consumer is in-process);
+        the expiry is returned so a caller can refuse a stale one.
+        """
+        name = str(name or "")
+        try:
+            ttl = max(1, min(int(ttl_s), 3600))
+        except (TypeError, ValueError):
+            return OrgError("invalid_lease", "ttl_s must be a number").payload()
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor)
+                data = self._load_secrets(org)
+                if name not in data:
+                    return OrgError("not_found", "no such secret").payload()
+                value = data[name]
+                self._audit(org, "secret.lease", actor, name,
+                            {"audience": str(audience or "")[:64], "ttl_s": ttl})
+                return {"ok": True, "org": org, "name": name,
+                        "audience": str(audience or "")[:64],
+                        "expires": int(time.time()) + ttl, "value": value}
         except OrgError as exc:
             return exc.payload()
 
@@ -1345,18 +1593,46 @@ def _valid_email(value):
     return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(value or "")))
 
 
-def is_platform_admin(uid):
-    """Whether this person may administer the installation itself.
+def platform_admin_users(root=None):
+    """The installation's operators, explicitly configured or inferred once.
 
-    The same REBAR_ADMIN_USERS list the HTTP surface uses, with the same
-    single-user default (the chat user), read here so the tool server can
-    answer without the HTTP process.
+    ``REBAR_ADMIN_USERS`` is the whole answer when it is set. Without it there
+    is no implicit operator in a multi-user deployment; only the single-user
+    local install keeps the historical convenience that its one workspace
+    owner is the operator. The inference is the same rule the HTTP surface
+    uses (``core_py.rebar_access.multi_tenant_mode``), so the tool server and
+    the API can never disagree about who an admin is.
     """
     raw = os.environ.get("REBAR_ADMIN_USERS") or ""
     names = {part.strip() for part in raw.split(",") if part.strip()}
-    if not names:
-        names = {os.environ.get("REBAR_CHAT_USER") or "default"}
-    return str(uid or "") in names
+    if names:
+        return names
+    try:
+        from core_py.rebar_access import multi_tenant_mode
+    except Exception:  # noqa: BLE001 - no rule means no implicit admin
+        return set()
+    if root is None:
+        root = os.environ.get("REBAR_DATA_ROOT") or ""
+        if not root:
+            try:
+                from core_py import paths as _paths
+                root = _paths.DATA
+            except Exception:  # noqa: BLE001
+                root = ""
+    users_root = os.path.join(os.path.abspath(root), "users") if root else None
+    try:
+        multi = multi_tenant_mode(api_keys=os.environ.get("REBAR_API_KEYS"),
+                                  users_root=users_root)
+    except ValueError:
+        return set()
+    if multi:
+        return set()
+    return {os.environ.get("REBAR_CHAT_USER") or "default"}
+
+
+def is_platform_admin(uid, root=None):
+    """Whether this person may administer the installation itself."""
+    return str(uid or "") in platform_admin_users(root)
 
 
 # -- harness caps ----------------------------------------------------------

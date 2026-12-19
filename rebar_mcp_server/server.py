@@ -610,7 +610,8 @@ _METHOD_ALLOW = frozenset({
     "org_invite_accept", "org_join",
     "org_settings", "org_settings_set",
     "org_secrets", "org_secret_set", "org_secret_delete",
-    "org_audit", "org_activity", "org_quota", "org_consume_turn",
+    "org_audit", "org_audit_verify", "org_audit_prune",
+    "org_activity", "org_quota", "org_consume_turn",
     "org_note_turn",
     "org_scope", "org_report", "set_org", "user_directory",
 })

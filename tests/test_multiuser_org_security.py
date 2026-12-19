@@ -414,18 +414,40 @@ def org_authority():
     saved = os.environ.get("REBAR_ORG")
     os.environ["REBAR_ORG"] = "acme"
     try:
+        from rebar_mcp_server.orgs import OrgStore
+        store = OrgStore(DATA)
+        org = store.create("authority org", "owner")["org"]["id"]
+        store.add_member(org, "owner", "alice", role="admin")
+        store.add_member(org, "owner", "bob", role="member")
+        os.environ["REBAR_ORG"] = org
         alice = testing.engine_ctl(user="alice", data=DATA)
         bob = testing.engine_ctl(user="bob", data=DATA)
-        # bob is an ordinary member, with no role of any kind
-        bob._org_save({"promoted-by-bob": {"users": 3, "uses": 3,
-                                           "first": "2026-12-01",
-                                           "last": "2026-12-08",
-                                           "lineage": ["a", "b", "c"]}})
-        gate("J any member can change the shared learning layer",
+        # bob is an ordinary member; alice is an admin of the same org
+        bob._private_json(bob._org_pending_path(), {"candidates": [
+            {"word": "promoted-by-bob", "users": 3, "uses": 3,
+             "lineage": ["a", "b", "c"]}]})
+        denied = bob.promote_word("promoted-by-bob")
+        gate("J a member cannot promote shared learning",
+             denied.get("ok") is False and denied.get("reason") == "forbidden",
+             denied)
+        gate("J the denied promotion wrote nothing",
+             "promoted-by-bob" not in alice._org_phrasing_get(),
+             alice._org_phrasing_get())
+        allowed = alice.promote_word("promoted-by-bob")
+        gate("J an admin can promote shared learning",
+             allowed.get("ok") is True, allowed)
+        denied = bob.revoke_word("promoted-by-bob")
+        gate("J a member cannot revoke shared learning",
+             denied.get("ok") is False and denied.get("reason") == "forbidden",
+             denied)
+        gate("J the denied revocation left the word in place",
              "promoted-by-bob" in alice._org_phrasing_get(),
              alice._org_phrasing_get())
-        risk("J org promotion/revocation has no per-member role check: "
-            "every member is an org admin over shared learning")
+        events = [r.get("event") for r in store._audit_rows(org, 50)]
+        gate("J both the promotion and the refusals are audited",
+             "learning.promote" in events
+             and "learning.promote.denied" in events
+             and "learning.revoke.denied" in events, events)
     finally:
         if saved is None:
             os.environ.pop("REBAR_ORG", None)
@@ -497,10 +519,22 @@ def org_binding():
         alice = testing.engine_ctl(user="alice", data=DATA)
         bob = testing.engine_ctl(user="bob", data=DATA)
         alice.set_org("bound-by-alice")
-        gate("L one user's binding is the process's binding",
-             bob._org_name() == "bound-by-alice", bob._org_name())
-        risk("L org membership is process-global (REBAR_ORG / shared state "
-            "file): one process serves one org for every user in it")
+        gate("L one user's binding stays in that user's workspace",
+             bob._org_name() is None, bob._org_name())
+        gate("L the user who bound keeps the binding",
+             alice._org_name() == "bound-by-alice", alice._org_name())
+        # a real membership is resolved per turn and cached by its epoch:
+        # a removal must be visible on the very next turn, with no restart
+        from rebar_mcp_server.orgs import OrgStore
+        store = OrgStore(DATA)
+        org = store.create("binding org", "owner")["org"]["id"]
+        store.add_member(org, "owner", "alice", role="member")
+        alice.set_org(org)
+        gate("L a member resolves its organisation per turn",
+             alice._org_name() == org, alice._org_name())
+        store.remove_member(org, "owner", "alice")
+        gate("L a removal is visible on the next turn, not after a restart",
+             alice._org_name() is None, alice._org_name())
     finally:
         if saved is None:
             os.environ.pop("REBAR_ORG", None)
@@ -508,11 +542,71 @@ def org_binding():
             os.environ["REBAR_ORG"] = saved
 
 
+# ------------------------------------------------------- M admin inference
+def platform_admin():
+    from rebar_mcp_server.orgs import is_platform_admin
+    names = ("REBAR_ADMIN_USERS", "REBAR_CHAT_USER", "REBAR_MULTI_TENANT")
+    saved = {k: os.environ.get(k) for k in names}
+    try:
+        os.environ["REBAR_CHAT_USER"] = "default"
+        os.environ["REBAR_MULTI_TENANT"] = "1"
+        os.environ.pop("REBAR_ADMIN_USERS", None)
+        gate("M a multi-user deployment grants no implicit operator",
+             not is_platform_admin("default", DATA))
+        os.environ["REBAR_ADMIN_USERS"] = "root"
+        gate("M an explicit operator list is the whole answer",
+             is_platform_admin("root", DATA)
+             and not is_platform_admin("default", DATA))
+        os.environ.pop("REBAR_ADMIN_USERS", None)
+        os.environ["REBAR_MULTI_TENANT"] = "0"
+        gate("M a single-user local install keeps its owner as operator",
+             is_platform_admin("default", DATA))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+# ------------------------------------------------- N scan path containment
+def member_scan_paths():
+    from core_py import sqlite_store
+    users = os.path.join(DATA, "users")
+    outside = os.path.join(BASE, "outside-workspace")
+    os.makedirs(outside, exist_ok=True)
+    sqlite_store.save_records(outside, "shopping",
+                              [{"id": "out-1", "item": "outsideword"}])
+    inside = os.path.join(users, "frank")
+    os.makedirs(inside, exist_ok=True)
+    sqlite_store.save_records(inside, "shopping",
+                              [{"id": "in-1", "item": "insideword"}])
+    link = os.path.join(users, "evil")
+    if os.path.lexists(link):
+        os.unlink(link)
+    os.symlink(outside, link)
+    try:
+        saved = os.environ.get("REBAR_ORG")
+        os.environ.pop("REBAR_ORG", None)
+        alice = testing.engine_ctl(user="alice", data=DATA)
+        words = alice._all_value_words()
+        gate("N a member workspace is scanned", "insideword" in words,
+             sorted(w for w in words if w.endswith("word"))[:5])
+        gate("N a symlinked workspace cannot leave the data root",
+             "outsideword" not in words,
+             sorted(w for w in words if w.endswith("word"))[:5])
+    finally:
+        os.unlink(link)
+        if saved is not None:
+            os.environ["REBAR_ORG"] = saved
+        sqlite_store.close_cached()
+
+
 def main():
     for fn in (workspace_containment, session_capability, policy_injection,
                file_staging, org_naming, org_sharing, org_separation,
                org_learning, org_routines, org_authority, org_storage,
-               org_binding):
+               org_binding, platform_admin, member_scan_paths):
         print("\n--- %s ---" % fn.__name__, flush=True)
         fn()
     print("\n%d gate(s) failed, %d residual risk(s) noted"

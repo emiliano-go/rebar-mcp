@@ -384,6 +384,7 @@ class LearningMixin:
                               user=self.user)
 
     def _state_path(self):
+        """The legacy process-wide binding file (read only, single-user)."""
         return (os.environ.get("REBAR_STATE")
                 or os.path.expanduser("~/.rebar/state.json"))
 
@@ -394,31 +395,52 @@ class LearningMixin:
             return {}
         return d if isinstance(d, dict) else {}
 
-    def _state_set(self, key, value):
-        d = self._state_get()
-        if value is None:
-            d.pop(key, None)
-        else:
-            d[key] = value
-        p = self._state_path()
-        parent = os.path.dirname(p)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent, exist_ok=True)
-        self._private_json(p, dict(sorted(d.items())), dir_mode=None)
+    def _binding_path(self):
+        """This workspace's own organisation binding."""
+        return os.path.join(self.data, "org.json")
+
+    def _binding_get(self):
+        try:
+            d = json.load(open(self._binding_path()))
+        except Exception:
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def _binding_set(self, org):
+        self._private_json(self._binding_path(),
+                           {"version": 1, "org": org or None,
+                            "updated": _now_iso()})
+
+    def _multi_tenant(self):
+        """Whether a process-wide legacy binding would cross people here."""
+        try:
+            from core_py.rebar_access import multi_tenant_mode
+            return bool(multi_tenant_mode(
+                users_root=os.path.join(self.root, "users")))
+        except Exception:
+            # cannot prove this is the one-person case: never trust a
+            # process-wide binding for a workspace
+            return True
 
     def _org_name(self):
         """Which organisation this workspace belongs to, or None.
 
-        A shared org workspace (``org-<id>``) is bound by its own name, which
-        is the strongest possible statement and cannot drift with an env var.
-        Otherwise the environment wins so a unit file can set it, the state
-        file keeps it across a restart, and unset means there is no org layer
-        at all rather than an empty one that answers questions it has no
+        Resolution is per workspace and per turn, strongest first: a shared
+        org workspace (``org-<id>``) is bound by its own name; a person by the
+        ``org.json`` in their own workspace; then the legacy REBAR_ORG
+        environment (a unit file, a single-user install); and only in a
+        provably single-user deployment the old process-wide state file.
+        That last one is read, never written: one person's binding must not
+        become every person's binding. Unset means there is no org layer at
+        all rather than an empty one that answers questions it has no
         evidence for.
         """
-        name = str(getattr(self, "_org_scope", None)
-                   or os.environ.get("REBAR_ORG") or "").strip()
+        name = str(getattr(self, "_org_scope", None) or "").strip()
         if not name:
+            name = str(self._binding_get().get("org") or "").strip()
+        if not name:
+            name = str(os.environ.get("REBAR_ORG") or "").strip()
+        if not name and not self._multi_tenant():
             name = str(self._state_get().get("org") or "").strip()
         if not name:
             return None
@@ -431,11 +453,123 @@ class LearningMixin:
         # membership to check and keeps the old env-only behaviour).
         if self.user == "org-" + safe:
             return safe
+        return safe if self._org_binding_allowed(safe) else None
+
+    def _org_binding_allowed(self, org):
+        """Membership check cached by (workspace, org, membership epoch).
+
+        A removal bumps the epoch, so the cache can never outlive the fact
+        it caches; a legacy members file without a version is keyed by its
+        stat fields instead.
+        """
         try:
-            from rebar_mcp_server.orgs import org_binding_allowed
+            from rebar_mcp_server.orgs import OrgStore, org_binding_allowed
         except Exception:
-            return safe
-        return safe if org_binding_allowed(self.root, self.user, safe) else None
+            return True
+        try:
+            epoch = OrgStore(self.root).membership_epoch(org)
+        except Exception:
+            epoch = None
+        key = (org, self.user, epoch)
+        cached = getattr(self, "_org_bind_cache", None)
+        if isinstance(cached, tuple) and cached[0] == key:
+            return cached[1]
+        try:
+            allowed = bool(org_binding_allowed(self.root, self.user, org))
+        except Exception:
+            allowed = False
+        self._org_bind_cache = (key, allowed)
+        return allowed
+
+    def _org_role(self, org=None):
+        """The caller's role in the organisation, or None without a model.
+
+        None means "no membership model to enforce" (a legacy org with only
+        an orgs/<id> directory), never "unknown member": a real organisation
+        document that refuses the caller is already filtered out by
+        _org_name.
+        """
+        org = org or self._org_name()
+        if not org:
+            return None
+        if self.user == "org-" + org:
+            # the shared workspace itself is the organisation's own turn,
+            # already authorised by org_scope before it was opened
+            return "owner"
+        try:
+            from rebar_mcp_server.orgs import OrgStore
+            store = OrgStore(self.root)
+            if not os.path.exists(os.path.join(store.org_dir(org),
+                                              "org.json")):
+                return None
+            return store.role_of(org, self.user)
+        except Exception:
+            return None
+
+    def _org_admin(self, org=None):
+        """Whether the caller may change the organisation's shared learning."""
+        org = org or self._org_name()
+        if not org:
+            return False
+        if self.user == "org-" + org:
+            return True
+        try:
+            from rebar_mcp_server.orgs import OrgStore, ROLE_RANK
+            store = OrgStore(self.root)
+            if not os.path.exists(os.path.join(store.org_dir(org),
+                                              "org.json")):
+                return True  # legacy, single-user organisation layer
+            role = store.role_of(org, self.user)
+            # a failed or missing lookup is a denial, never an implicit admin
+            return (role is not None
+                    and ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"])
+        except Exception:
+            return False
+
+    def _org_learning_audit(self, org, event, target=None, detail=None):
+        try:
+            from rebar_mcp_server.orgs import OrgStore
+            OrgStore(self.root)._audit(org, event, self.user, target,
+                                       detail or {})
+        except Exception:
+            pass
+
+    def _org_learning_denied(self, action, target=None):
+        """A refusal when this person may not change shared learning."""
+        org = self._org_name()
+        if not org:
+            return None
+        role = self._org_role(org)
+        if role is None or self._org_admin(org):
+            return None
+        self._org_learning_audit(org, "learning.%s.denied" % action, target,
+                                 {"role": role})
+        return {"ok": False, "reason": "forbidden", "org": org, "role": role,
+                "detail": ("the %s role cannot change shared learning; an "
+                           "admin or owner must" % role)}
+
+    def _member_workspace(self, base, uid):
+        """One member's workspace, only when it really is under users/.
+
+        The id comes from a members file or a directory listing, so it is
+        untrusted input: a symlink called like a member must not make an
+        organisation-wide scan read a directory outside the data root.
+        """
+        try:
+            from rebar_mcp_server.orgs import valid_uid
+        except Exception:
+            valid_uid = lambda u: (bool(u) and u not in (".", "..")
+                                   and "/" not in u and "\\" not in u)
+        if not valid_uid(str(uid)):
+            return None
+        real_base = os.path.realpath(base)
+        path = os.path.realpath(os.path.join(real_base, str(uid)))
+        try:
+            if os.path.commonpath([path, real_base]) != real_base:
+                return None
+        except ValueError:
+            return None
+        return path if os.path.isdir(path) else None
 
     def _org_member_uids(self):
         """The workspaces an organisation-wide scan may read, or None.
@@ -450,18 +584,37 @@ class LearningMixin:
             return None
         try:
             from rebar_mcp_server.orgs import OrgStore
-            uids = OrgStore(self.root).member_uids(org)
+            store = OrgStore(self.root)
+            if not os.path.exists(os.path.join(store.org_dir(org),
+                                              "org.json")):
+                return None  # legacy: no membership file to bound the sweep
+            return store.member_uids(org)
         except Exception:
-            return None
-        return uids or None
+            # A real organisation whose members cannot be read must scan
+            # nobody, never everybody.
+            return []
 
     def set_org(self, name):
-        """Bind this workspace to an organisation, or clear the binding."""
+        """Bind this workspace to an organisation, or clear the binding.
+
+        The binding belongs to the workspace, not to the process: two people
+        served by one server keep their own organisation. The legacy
+        process-wide state file is only cleared in a provably single-user
+        install, where it cannot affect anybody else.
+        """
         n = (name or "").strip()
-        self._state_set("org", n or None)
-        return {"state_org": n or None,
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", n).strip(".-") or None
+        self._binding_set(safe)
+        if not self._multi_tenant():
+            legacy = self._state_get()
+            if legacy.get("org") is not None:
+                legacy.pop("org", None)
+                self._private_json(self._state_path(),
+                                   dict(sorted(legacy.items())),
+                                   dir_mode=None)
+        return {"state_org": safe,
                 "env_org": (os.environ.get("REBAR_ORG") or "").strip() or None,
-                "effective": self._org_name()}
+                "effective": self._org_name(), "scope": "workspace"}
 
     def _org_dir(self):
         n = self._org_name()
@@ -575,7 +728,9 @@ class LearningMixin:
             except Exception:
                 uids = []
         for uid in uids:
-            user_dir = os.path.join(base, uid)
+            user_dir = self._member_workspace(base, uid)
+            if user_dir is None:
+                continue
             for tname, t in self.tools.items():
                 fields = t.get("fields") or {}
                 name_f = ("item" if "item" in fields else
@@ -614,7 +769,9 @@ class LearningMixin:
         if self._org_name() is None:
             return {"org": None, "reason": "no org configured",
                     "candidates": [], "written": None}
-        expired = self._org_prune()
+        # Expiry rewrites the active shared layer, so only an admin may do it
+        # as part of consolidation; a member's run still proposes words.
+        expired = self._org_prune() if self._org_admin() else 0
         if rows is None:
             rows = capture.read(journal or None)
         people, uses = {}, {}
@@ -658,6 +815,9 @@ class LearningMixin:
         w = (word or "").strip().lower()
         if self._org_name() is None:
             return {"ok": False, "reason": "no org configured"}
+        denied = self._org_learning_denied("promote", w)
+        if denied is not None:
+            return denied
         p = self._org_pending_path()
         try:
             d = json.load(open(p))
@@ -678,6 +838,9 @@ class LearningMixin:
                    "lineage": sorted(str(x) for x in
                                      (hit.get("lineage") or []))}
         self._org_save(ents)
+        self._org_learning_audit(self._org_name(), "learning.promote", w,
+                                 {"users": ents[w]["users"],
+                                  "uses": ents[w]["uses"]})
         rest = [c for c in cands if str(c.get("word")) != w]
         self._private_json(p, {"candidates": rest})
         return {"ok": True, "word": w, "users": ents[w]["users"],
@@ -691,11 +854,15 @@ class LearningMixin:
         w = (word or "").strip().lower()
         if self._org_name() is None:
             return {"ok": False, "reason": "no org configured"}
+        denied = self._org_learning_denied("revoke", w)
+        if denied is not None:
+            return denied
         ents = self._org_entries()
         if w not in ents:
             return {"ok": False, "reason": "not in the layer"}
         del ents[w]
         self._org_save(ents)
+        self._org_learning_audit(self._org_name(), "learning.revoke", w, {})
         return {"ok": True, "word": w, "remaining": len(ents)}
 
     def _org_save(self, ents):

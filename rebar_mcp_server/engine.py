@@ -719,7 +719,11 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # Belt and braces for the rule above: a platform whose separator is
         # not the one we checked still cannot resolve outside users/.
         users_root = os.path.join(self.root, "users")
-        if os.path.commonpath([os.path.abspath(self.data), users_root]) != users_root:
+        # realpath, not abspath: a symlinked workspace directory must not
+        # make the textual prefix true while the files live elsewhere.
+        real_users = os.path.realpath(users_root)
+        if os.path.commonpath([os.path.realpath(self.data),
+                               real_users]) != real_users:
             raise ValueError("invalid user %r: it leaves the data root" % (user,))
         os.makedirs(self.data, exist_ok=True)
         try:
