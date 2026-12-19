@@ -244,11 +244,10 @@ def _check_open(cfg):
                 "in the deployment environment instead")
         if policy.get("file") is not None:
             target = os.path.realpath(os.path.abspath(str(policy["file"])))
-            if data is not None:
-                workspace = os.path.join(real, "users", user)
-            else:
-                workspace = os.path.join(
-                    os.path.realpath(_paths.data_root()), "users", user)
+            from . import tenant as _tenant
+            root = real if data is not None else os.path.realpath(
+                _paths.data_root())
+            workspace = _tenant.current_workspace_dir(root, user)
             if _inside(target, [workspace]) is None:
                 raise ValueError(
                     "policy file is outside this session's workspace")
@@ -609,6 +608,7 @@ _METHOD_ALLOW = frozenset({
     "org_invite_create", "org_invites", "org_invite_revoke",
     "org_invite_accept", "org_join",
     "org_settings", "org_settings_set",
+    "org_spaces", "org_space_set", "org_tenant", "org_tenant_rollback",
     "org_secrets", "org_secret_set", "org_secret_delete",
     "org_audit", "org_activity", "org_quota", "org_consume_turn",
     "org_note_turn",

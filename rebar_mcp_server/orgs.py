@@ -3,8 +3,11 @@
 One data root holds every person and every organisation:
 
     <root>/users/<uid>/            one person's private workspace
-    <root>/users/org-<org>/         one organisation's shared workspace
+    <root>/orgs/<org>/data/         one organisation's tenant workspace
+    <root>/users/org-<org>/         the legacy shared workspace (kept for
+                                   rollback; see tenant.py)
     <root>/orgs/<org>/org.json      identity, join mode, settings, quota
+    <root>/orgs/<org>/tenant.json   spaces, owner rules, migration state
     <root>/orgs/<org>/members.json  uid -> role
     <root>/orgs/<org>/invites.json  hashed invite codes
     <root>/orgs/<org>/settings.json harness caps (written by core_py.harness_caps)
@@ -295,8 +298,15 @@ class OrgStore:
         return path
 
     def workspace_dir(self, org):
-        return os.path.join(self.root, "users", org_workspace(org))
+        """The organisation's shared workspace.
 
+        The principal is unchanged (``org-<org>``); the directory is the
+        tenant store under ``orgs/<org>/data`` once migrated, and the legacy
+        ``users/org-<org>`` workspace after an explicit rollback. See
+        tenant.py: the legacy tree is copied, verified and kept.
+        """
+        from . import tenant as _tenant
+        return _tenant.workspace_data_dir(self.root, org_workspace(org))
     def _org_path(self, org, name):
         return os.path.join(self.org_dir(org), name)
 
@@ -1056,6 +1066,68 @@ class OrgStore:
                 if caps_out is not None:
                     out["caps_result"] = caps_out
                 return out
+        except OrgError as exc:
+            return exc.payload()
+
+    # -- tenant spaces -------------------------------------------------
+    def spaces(self, org, actor):
+        """The spaces inside one organisation's tenant, for any member."""
+        try:
+            role = self._require(org, actor)
+            from . import tenant as _tenant
+            state = _tenant.tenant_state(self.root, org)
+            return {"ok": True, "org": org, "role": role,
+                    "spaces": _tenant.spaces(self.root, org),
+                    "tenant": state["tenant"], "mode": state["mode"]}
+        except OrgError as exc:
+            return exc.payload()
+
+    def set_space(self, org, actor, space, **fields):
+        """Rename or constrain one space: an administrator's act, audited."""
+        try:
+            self._require(org, actor, "admin")
+            from . import tenant as _tenant
+            # tenant.set_space takes the organisation lock itself; taking it
+            # here as well would deadlock on a second flock of the same file.
+            out = _tenant.set_space(self.root, org, space, **fields)
+            self._audit(org, "org.space", actor, space,
+                        {k: v for k, v in fields.items() if v is not None})
+            return out
+        except OrgError as exc:
+            return exc.payload()
+
+    def tenant(self, org, actor):
+        """Where the shared workspace lives and what migration recorded."""
+        try:
+            self._require(org, actor)
+            from . import tenant as _tenant
+            state = _tenant.tenant_state(self.root, org)
+            marker = _read_json(
+                os.path.join(state["tenant"], _tenant.TENANT_MARKER), {})
+            return {"ok": True, "org": org, "mode": state["mode"],
+                    "state": state["state"],
+                    "tenant": state["tenant"], "legacy": state["legacy"],
+                    "files": marker.get("total_files"),
+                    "bytes": marker.get("total_bytes"),
+                    "aggregate": marker.get("aggregate"),
+                    "conflicts": marker.get("conflicts") or []}
+        except OrgError as exc:
+            return exc.payload()
+
+    def rollback_tenant(self, org, actor):
+        """Return the shared workspace to the legacy tree: the owner's call.
+
+        The tenant is renamed aside, never deleted, so this is reversible
+        (migrate with force). Audited without content.
+        """
+        try:
+            self._require(org, actor, "owner")
+            from . import tenant as _tenant
+            out = _tenant.rollback(self.root, org)
+            self._audit(org, "org.tenant.rollback", actor, org,
+                        {"ok": bool(out.get("ok")),
+                         "aside": os.path.basename(str(out.get("aside") or ""))})
+            return out
         except OrgError as exc:
             return exc.payload()
 
