@@ -947,12 +947,6 @@ def _group_words(question):
     return words
 
 
-def _group_word(question):
-    """The first dimension word in "by X" / "per X" / "for each X", or None."""
-    words = _group_words(question)
-    return words[0] if words else None
-
-
 def _dim_label_of(word, field):
     """row -> the cell for one grouping dimension (periods read as periods)."""
     if word in ("month", "quarter", "year", "period", "date", "day"):

@@ -130,9 +130,6 @@ class RelationGraph:
         return [key for key in sorted(self.entity_records)
                 if key == want or key in words or want in key.split()]
 
-    def entities_of(self, tool, record):
-        return set(self.record_entities.get((tool, record.get("id"))) or ())
-
     def related(self, left_tool, left, right_tool, right):
         lk = (left_tool, left.get("id"))
         rk = (right_tool, right.get("id"))
