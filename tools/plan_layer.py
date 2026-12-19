@@ -43,7 +43,21 @@ PLAN_PRONOUN_RE = re.compile(r"\b(?:that date|that day|that time|it|that)\b",
 
 class PlanMixin:
     def _plan_path(self):
-        return os.path.join(self.data, "plan.json")
+        """The plan file of the person this turn belongs to.
+
+        A plan is the owner's: its steps quote their requests and its
+        confirmations act on their records. An organisation's workspace is
+        shared by every member, so one plan.json there let one member read,
+        continue or cancel another's plan. A member gets their own file; a
+        person's own workspace keeps plan.json because it holds one person,
+        and a service turn with no actor keeps it too.
+        """
+        user = str(getattr(self, "user", "") or "")
+        actor = str(getattr(self, "actor", None) or "")
+        if not actor or actor == user:
+            return os.path.join(self.data, "plan.json")
+        safe = re.sub(r"[^A-Za-z0-9._@-]+", "-", actor).strip(".-")[:64]
+        return os.path.join(self.data, "plans", (safe or "member") + ".json")
 
     _PLAN_STATUS = ("pending", "done", "skipped", "repair", "confirm")
 
@@ -88,6 +102,9 @@ class PlanMixin:
 
     def _plan_load(self):
         self.plan = self._plan_read()
+        # the base is what the file held when this copy was taken: a save
+        # merges against it to keep another session's advancement
+        self._plan_base = copy.deepcopy(self.plan)
         # the state the in-memory plan started from; a save merges against it
         # so another process's steps are not dropped by a stale copy
         self._plan_base = copy.deepcopy(self.plan)
@@ -171,6 +188,9 @@ class PlanMixin:
                     if os.path.exists(p):
                         os.remove(p)
                 else:
+                    parent = os.path.dirname(p)
+                    if parent:
+                        os.makedirs(parent, mode=0o700, exist_ok=True)
                     tmp = p + ".tmp"
                     with open(tmp, "w") as fh:
                         json.dump(merged, fh)
