@@ -34,14 +34,10 @@ is returned once, only its SHA-256 hash is stored, and it is single-use by
 default. Every mutating call appends one audit row naming the actor and the
 target but never a secret value or the text of a request.
 """
-import calendar
-import contextlib
 import hashlib
 import json
 import os
-import re
 import secrets
-import threading
 import time
 
 from rebar_mcp_server.orgs_model import (
@@ -484,7 +480,6 @@ class OrgStoreCoreMixin:
                             "org_exists",
                             "no free organisation id near %s" % wanted
                         ).payload()
-            path = self.org_dir(org)
             doc = {"version": 1, "id": org, "name": display, "slug": org,
                    "owner": owner, "created": _now(), "updated": _now(),
                    "join_mode": DEFAULT_JOIN_MODE,

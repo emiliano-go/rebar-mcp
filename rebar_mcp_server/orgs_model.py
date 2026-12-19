@@ -36,11 +36,9 @@ target but never a secret value or the text of a request.
 """
 import calendar
 import contextlib
-import hashlib
 import json
 import os
 import re
-import secrets
 import threading
 import time
 
