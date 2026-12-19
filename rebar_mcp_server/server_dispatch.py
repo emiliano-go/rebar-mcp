@@ -36,6 +36,7 @@ from tools import chart_tool
 # The server owns the shipped contract: point the rules layer at its registry
 
 from rebar_mcp_server.server_control import (
+    _jsonable,
     _session,
     _session_arg,
 )
@@ -117,11 +118,16 @@ def dispatch(req, default_registry=None):
         try:
             if name in _ENGINE_DISPATCH:
                 result = _ENGINE_DISPATCH[name](args)
+                # The result is encoded twice - once here into the text
+                # content, once by the wire - so both encodings must agree on
+                # what a value JSON does not have becomes. With str() here, a
+                # set arrived as "set()" inside the text even when the outer
+                # encoding could have written it as a list.
+                shaped = _jsonable(result)
                 return ok({"content": [{"type": "text",
                                         "text": json.dumps(
-                                            result, ensure_ascii=False,
-                                            default=str)}],
-                           "structuredContent": result,
+                                            shaped, ensure_ascii=False)}],
+                           "structuredContent": shaped,
                            "isError": False})
             ctl = _session_arg(args)
             call_args = {k: v for k, v in args.items()
@@ -148,9 +154,23 @@ def serve(stdin=None, stdout=None):
     src = stdin or sys.stdin
     dst = stdout or sys.stdout
 
+    def wire_default(value):
+        """What the encoder does with a value JSON does not have.
+
+        A set used to fall through to str(), so a method returning
+        {'notes.md'} arrived at the client as the STRING "{'notes.md'}":
+        truthy even when empty ("set()"), uniterable as the names it holds,
+        and the docs-forget suite read a cleared exclusion set as still
+        holding a file. A set has a JSON shape - a list, since order is not
+        part of its meaning - so it gets that instead of its repr.
+        """
+        if isinstance(value, (set, frozenset)):
+            return sorted(value, key=repr)
+        return str(value)
+
     def write(obj):
         dst.write(json.dumps(_wire_safe(obj), ensure_ascii=False,
-                             default=str) + "\n")
+                             default=wire_default) + "\n")
         dst.flush()
 
     while True:
