@@ -725,7 +725,11 @@ def _map_rows(spec, rows):
     lookup = {_norm_key(k): k for k in list(types) + ["tags"]}
     # Bookkeeping an export carries back is not a column to import: the store
     # assigns ids and history itself, so a round trip keeps the values.
-    ignored = {"id", "valid_from", "stated_since", "was", "created", "uses"}
+    # owner/tenant/space/acl are the store's bookkeeping, not content: an
+    # export carries them, so a round trip used to be refused field by field
+    # instead of importing the values it had just written.
+    ignored = {"id", "valid_from", "stated_since", "was", "created", "uses",
+               "owner", "tenant", "space", "acl"}
     out, bad = [], []
     for index, raw in enumerate(rows):
         if not isinstance(raw, dict):

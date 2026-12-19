@@ -599,7 +599,11 @@ def seeded_sequences(m, sid):
         picked = rng.sample(TOOLS, n)
         ids_made = []
         for i, tool in enumerate(picked):
-            err, body = create(m, sid, tool)
+            # a meeting is named by who/when, so two identical ones fold; the
+            # clock separates the sequence's steps without changing the shape
+            over = ({"time": "1%d:%02d" % (i % 6, (case * 7) % 60)}
+                    if tool == "meetings" else {})
+            err, body = create(m, sid, tool, **over)
             rid = rec_id(body)
             gate("C5.%d step %d %s creates" % (case, i, tool),
                  not err and rid, body)

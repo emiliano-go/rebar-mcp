@@ -124,6 +124,14 @@ gate("'percent' spelled out works", ok, value(r) or r.get("detail"))
 ok, r = done("10 % 3", "10 % 3 = 1")
 gate("a percent between two numbers stays modulo", ok,
      value(r) or r.get("detail"))
+# A signed operand is still modulo. 7 % -3 was read as 7% minus 3 (-2.93)
+# and -7 % 3 was refused because Decimal truncated while the exact
+# verifier floored; both now give the floor remainder, like Python.
+for q, want in [("7 mod -3", "7 % -3 = -2"), ("-7 mod 3", "-7 % 3 = 2"),
+                ("7 % -3", "7 % -3 = -2"), ("-7 % 3", "-7 % 3 = 2"),
+                ("7 % +3", "7 % +3 = 1"), ("10% - 3", "10% - 3 = -2.9")]:
+    ok, r = done(q, want)
+    gate("signed modulo %r" % q, ok, value(r) or r.get("detail"))
 
 # --- 5. bounds and honest failures ----------------------------------------
 r = ask("2 ^ 500")

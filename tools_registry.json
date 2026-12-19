@@ -1737,8 +1737,9 @@
    },
    "phrasing": [
     [
-     "create an employee {title} role {role}",
+     "add an employee: {title}",
      {
+      "role": "whose role is {v}",
       "start": "starting {v}",
       "city": "in {v}"
      }

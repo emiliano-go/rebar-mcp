@@ -189,6 +189,15 @@ gate("the confirmed import writes the rows",
 res, _ = m.raw_tool("contacts", session=sid, action="create",
                    ops={"file": "/etc/hostname"})
 gate("an import outside the workspace is refused", res.get("isError"))
+# An export carries the store's bookkeeping columns (owner, tenant, space,
+# acl); importing its own export back must read the values, not refuse the
+# metadata it wrote.
+back = os.path.join(WORK, "exports", "contacts.json")
+contacts(action="query", ops={"format": "json", "path": back})
+preview = contacts(action="create", ops={"file": back})
+gate("an export imports back (bookkeeping columns ignored)",
+     preview.get("status") == "pending_confirm"
+     and preview.get("confirm_token"), preview)
 
 # --- tagging and bulk edit -------------------------------------------------
 preview = contacts(action="edit", ops={"filter": {"city": "Berlin"},
