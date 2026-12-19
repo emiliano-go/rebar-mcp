@@ -151,18 +151,16 @@ def dispatch(req, default_registry=None):
 
 
 def serve(stdin=None, stdout=None):
+    """Serve newline-delimited JSON-RPC until EOF or an unreadable stream."""
     src = stdin or sys.stdin
     dst = stdout or sys.stdout
 
     def wire_default(value):
         """What the encoder does with a value JSON does not have.
 
-        A set used to fall through to str(), so a method returning
-        {'notes.md'} arrived at the client as the STRING "{'notes.md'}":
-        truthy even when empty ("set()"), uniterable as the names it holds,
-        and the docs-forget suite read a cleared exclusion set as still
-        holding a file. A set has a JSON shape - a list, since order is not
-        part of its meaning - so it gets that instead of its repr.
+        A set has a JSON shape - a list, since order is not part of its
+        meaning. Its repr is not a substitute: it is truthy even when empty
+        and cannot be iterated as the names the set holds.
         """
         if isinstance(value, (set, frozenset)):
             return sorted(value, key=repr)

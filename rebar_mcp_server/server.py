@@ -1,4 +1,10 @@
-"""Compatibility shim."""
+"""The historical ``rebar_mcp_server.server`` surface.
+
+The implementation is split across server_state, server_security,
+server_control, server_tools, server_wire and server_dispatch. This module
+re-exports them so existing imports keep working, and forwards the tunables
+that tests and deployments still assign here to server_state.
+"""
 from rebar_mcp_server.server_state import *  # noqa: F401,F403
 from rebar_mcp_server.server_security import *  # noqa: F401,F403
 from rebar_mcp_server.server_control import *  # noqa: F401,F403
@@ -40,6 +46,7 @@ from . import server_state as _server_state
 
 
 class _Shim(_types.ModuleType):
+    """A module type whose tunable assignments also reach server_state."""
     _FORWARDED = ("STRICT", "CALLER_TOKEN", "FILES_MAX_BYTES", "_MAX_SESSIONS")
 
     def __setattr__(self, name, value):

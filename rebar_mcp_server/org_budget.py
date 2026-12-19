@@ -101,6 +101,11 @@ class BudgetExceeded(BudgetError):
 
 
 def _local_lock(path):
+    """The process-local lock for one ledger path.
+
+    SQLite already serialises writers across processes; this lock keeps threads
+    of one process from queueing on its busy timeout.
+    """
     key = os.path.abspath(path)
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
@@ -121,6 +126,7 @@ def _as_int(value, name, low=0, high=MAX_AMOUNT):
 
 
 def _valid_scope(scope):
+    """A colon-separated scope with no empty or dot segments, or None."""
     text = str(scope or "")
     if not text or len(text) > 200 or "\x00" in text:
         return None
@@ -526,7 +532,11 @@ class BudgetStore:
     @contextlib.contextmanager
     def hold(self, scopes, unit, amount=1, lease_seconds=None, actor=None,
              request_id=None):
-        """Reserve for the duration of a block, commit on success."""
+        """Reserve for the duration of a block, commit on success.
+
+        A failing block releases the hold before re-raising, so nothing is
+        left reserved for work that did not finish.
+        """
         lease = self.reserve(scopes, unit, amount=amount,
                              lease_seconds=lease_seconds, actor=actor,
                              request_id=request_id)

@@ -1,4 +1,8 @@
-"""Compatibility shim."""
+"""The historical ``rebar_mcp_server.engine`` surface.
+
+Re-exports engine_base and engine_tool_ctl, and resolves late-added names
+through them, so imports written before the split keep working.
+"""
 from rebar_mcp_server.engine_base import *  # noqa: F401,F403
 from rebar_mcp_server.engine_tool_ctl import *  # noqa: F401,F403
 

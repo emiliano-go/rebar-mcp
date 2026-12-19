@@ -1,20 +1,10 @@
-"""The REBAR tools as an MCP server: the engine and the record tools over stdio.
+"""The MCP tool handlers and the tool list the server advertises.
 
-The tool implementations, their registry and the archives they seed now live
-in this repository (rebar-mcp). The model-facing turn engine is composed here
-too, because a tool call is a turn: `rebar_handle` is one full turn
-(`ToolCtl.handle`), and `rebar_engine_call` reaches the rest of the engine's
-surface for clients that used to hold it in-process.
-
-The rules layer (`core_py`) stays in the rebar repository and is imported as
-a dependency, so this process needs rebar on PYTHONPATH (the rebar MCP client
-sets that automatically; standalone use reads REBAR_HOME).
-
-Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
-
-    python -m rebar_mcp_server.server            # MCP over stdio
-    python -m rebar_mcp_server.server --list     # the tool list, for inspection
-    python -m rebar_mcp_server.server --selftest # one record round trip
+Every handler resolves a session first and then delegates to the controller:
+the controller owns permission checks, and the generic engine entry points are
+restricted here by explicit allowlists when the server runs in strict mode.
+The schema text in `_ENGINE_TOOLS` is model-visible, so editing it is a
+contract change, not a comment change.
 """
 import argparse
 import hashlib
@@ -63,6 +53,12 @@ from rebar_mcp_server.server_state import (
 from . import server_state as _state
 
 def tool_handle(args):
+    """One conversational turn, after staging any uploaded files.
+
+    File paths come from the client, so `_stage_files` copies them into the
+    session workspace under the roots this process serves; the staged
+    directory is removed even when the turn raises.
+    """
     ctl = _session_arg(args)
     kw = {k: v for k, v in args.items()
           if k not in ("text", "session", "session_token")}
@@ -109,12 +105,14 @@ def tool_workflow(args):
 
 
 def tool_open(args):
+    """Open a session, but only for the caller that started this server."""
     if not _check_caller(args.get("caller_token")):
         raise ValueError("this server was not started by the caller")
     return _open(args)
 
 
 def tool_close(args):
+    """Close one session and release the controller outside the registry lock."""
     sid = args.get("session")
     _session(sid, args.get("session_token"))
     with _SESSIONS_LOCK:
@@ -217,6 +215,7 @@ _RAW_WRITE_METHODS = frozenset({
 
 
 def _allowed(name, builtin, env_name, broad=frozenset()):
+    """Whether a name is on the strict allowlist, or explicitly extended by env."""
     if not _state.STRICT:
         return True
     extra = {part.strip() for part in os.environ.get(env_name, "").split(",")
@@ -229,6 +228,11 @@ def _allowed(name, builtin, env_name, broad=frozenset()):
 
 
 def tool_call(args):
+    """Call one allowlisted controller method with JSON arguments.
+
+    Strict mode checks in order: cross-workspace aggregation, raw writes that
+    bypass the confirmation turn, then the name allowlist.
+    """
     ctl = _session_arg(args)
     method = args.get("method")
     if not isinstance(method, str) or not method or method.startswith("__"):
@@ -253,6 +257,7 @@ def tool_call(args):
 
 
 def tool_attr(args):
+    """Read one allowlisted controller attribute; a callable is reported, not run."""
     ctl = _session_arg(args)
     name = args.get("name")
     if not isinstance(name, str) or not name or name.startswith("__"):
@@ -267,6 +272,7 @@ def tool_attr(args):
 
 
 def tool_class(args):
+    """Read or call one allowlisted class-level attribute."""
     ctl = _session_arg(args)
     name = args.get("name")
     if not isinstance(name, str) or not name or name.startswith("__"):
@@ -449,6 +455,8 @@ def _kwargs(raw):
     return dict(raw)
 
 
+# The advertised MCP tool list. Its descriptions and schemas reach the model,
+# so wording here is part of the server contract.
 _ENGINE_TOOLS = [
     {
         "name": "rebar_handle",
@@ -528,8 +536,8 @@ _ENGINE_TOOLS = [
     {
         "name": "rebar_engine_attr",
         "description": ("Read one engine attribute (tools, data, user, "
-                        "registry...). Answers {kind: value, value} or "
-                        "{kind: method} for a callable."),
+                        "registry...). Answers {kind: 'value', value} or "
+                        "{kind: 'method'} for a callable."),
         "inputSchema": {"type": "object", "properties": {
             "session": {"type": "string"},
             "session_token": {"type": "string"},
@@ -798,4 +806,3 @@ _WORKFLOW_TOOL = {
         "required": ["text"],
     },
 }
-

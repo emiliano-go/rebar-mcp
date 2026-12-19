@@ -208,6 +208,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         return not str(getattr(self, "user", "")).startswith("org-")
 
     def _pending_lookup(self, slots, slot, sid):
+        """This caller's pending: the exact slot, else a legacy slot it may own."""
         value = slots.get(slot)
         if value is not None or not self._legacy_pending_ok():
             return value
@@ -254,6 +255,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         return pd
 
     def _pending_file_key(self):
+        """The file identity used to notice another writer; None when absent."""
         try:
             st = os.stat(self._pending_path())
             return (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -282,6 +284,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         return {}
 
     def _pending_write_all(self, slots):
+        """Persist the slots, keeping this session's and the newest others."""
         slots = {k: v for k, v in (slots or {}).items()
                  if isinstance(v, dict) and v.get("action")}
         if len(slots) > self.MAX_PENDING_SESSIONS:
@@ -488,7 +491,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
             raise ValueError("registry invalid: %s" % json.dumps(errs_all))
         self.tools = {t["name"]: t for t in self.registry["tools"]}
         self._dkw = None  # distinctive-keyword cache (route v2)
-        self._pending_cache = None  # lazy-loads pending.json: survives LRU eviction
+        self._pending_cache = None  # mirror of pending.json, reloaded after eviction
         # one shared model serves concurrent HTTP turns: every state
         # transition (pendings, journals, archives) is serialized so two
         # parallel requests can never interleave a read-modify-write
@@ -694,32 +697,6 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
             return True
         except Exception:
             return False
-
-    # ---------- runtime settings ------------------------------------
-    # One small JSON file next to the data root: the choices that must
-    # outlive a process (the auto-web switch today). Reads are per-call and
-    # cheap; writes are atomic so a crash never leaves half a file.
-
-    # ---------- access control --------------------------------------
-    # Every mutation funnels through do_create/do_edit/do_delete; every
-    # record read goes through _read; admin and docs gate at their own
-    # entries. Chat, MCP, the intent-decoder replay and plan steps all
-    # pass through these same functions - there is no bypass surface.
-
-    # ---------- archive helpers ----------
-
-    # ---------- registry API: users grow the model at runtime ----------
-    # Model: tool DEFINITIONS are shared (one registry file, every user
-    # routes on them), tool DATA is isolated (users/<uid>/<archive>). A
-    # registered tool reaches every workspace on its next start; the
-    # creating user gets it immediately. Validation is the executable
-    # contract (validate_tool) plus the routing-safety rules the loader
-    # cannot see: unique name, unique id_prefix, unique archive file and
-    # ZERO keyword collisions - a colliding keyword would make two tools
-    # tie and both abstain, so registration refuses with the clash list.
-
-    # ---------- routing ----------
-
 
 # Constants owned by the tool implementations, published on the engine's MCP
 # attribute surface (rebar_engine_attr). The rebar proxy names these instead of

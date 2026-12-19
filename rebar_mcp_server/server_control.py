@@ -1,20 +1,9 @@
-"""The REBAR tools as an MCP server: the engine and the record tools over stdio.
+"""Session lifecycle and the controller a request resolves to.
 
-The tool implementations, their registry and the archives they seed now live
-in this repository (rebar-mcp). The model-facing turn engine is composed here
-too, because a tool call is a turn: `rebar_handle` is one full turn
-(`ToolCtl.handle`), and `rebar_engine_call` reaches the rest of the engine's
-surface for clients that used to hold it in-process.
-
-The rules layer (`core_py`) stays in the rebar repository and is imported as
-a dependency, so this process needs rebar on PYTHONPATH (the rebar MCP client
-sets that automatically; standalone use reads REBAR_HOME).
-
-Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
-
-    python -m rebar_mcp_server.server            # MCP over stdio
-    python -m rebar_mcp_server.server --list     # the tool list, for inspection
-    python -m rebar_mcp_server.server --selftest # one record round trip
+One process serves several workspaces: sessions are evicted oldest-first at a
+cap, and a sessionless call may only fall back to the process default while
+that default is unambiguous. Strict mode requires a session and checks its
+capability token.
 """
 import argparse
 import hashlib
@@ -51,6 +40,12 @@ from rebar_mcp_server.server_state import (
 from . import server_state as _state
 
 def _open(cfg):
+    """Create a session for one workspace configuration.
+
+    Evicts the oldest sessions beyond the cap and closes their controllers
+    outside the lock, since closing may wait on a document archive or a Rust
+    child process.
+    """
     if _state.STRICT:
         _check_open(cfg)
     ctl = _controller(cfg or {})
@@ -117,6 +112,11 @@ def _default_is_ambiguous():
 
 
 def _session(sid, token=None):
+    """Resolve a session id to its controller.
+
+    A missing id means the default workspace, but only while no other
+    workspace has been served; a token is checked only in strict mode.
+    """
     if sid is None:
         if _state.STRICT:
             raise KeyError("a session is required")
@@ -150,6 +150,11 @@ def _session_arg(args):
 
 
 def _jsonable(value):
+    """Normalise an arbitrary engine value into JSON-encodable containers.
+
+    The wire encodes the result a second time, so both passes must agree on
+    what a value JSON does not have becomes.
+    """
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
