@@ -803,7 +803,6 @@ def _json_records(path):
     records instead of one wide row. A nested object or list stays in its
     cell as compact JSON rather than being dropped.
     """
-    import json
     with open(path, encoding="utf-8-sig", errors="replace") as fh:
         obj = json.load(fh)
     if isinstance(obj, list):
