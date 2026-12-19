@@ -4,7 +4,8 @@
 A plain gate script (no pytest dependency) over the real ``_docs_answer``
 method with a small fake consumer, so the hook is exercised where it lives:
 
-  * with REBAR_FUSION_ANSWER off the answer is unchanged;
+  * the core cannot be switched off: REBAR_FUSION_ANSWER=0 still verifies,
+    renders and traces the answer;
   * with verify on, an answer whose shape the question did not ask for is
     refused as a structured abstain that carries its trace;
   * a consumer that abstains by itself still falls through to the pipeline
@@ -99,7 +100,9 @@ Q_MONTHS = "How many months before my anniversary did Rachel get engaged?"
 Q_KOREA = "How long was I in Korea for?"
 
 r = run("2 months", Q_MONTHS, "0")
-gate("off keeps the consumer answer", r and r.get("value") == "2 months", r)
+gate("off cannot disable the policy",
+     r and r.get("value") == "2 months"
+     and (r.get("fused_answer") or {}).get("modes"), r)
 r = run("2 months", Q_MONTHS, None)
 gate("the default applies the gated policy",
      r and (r.get("fused_answer") or {}).get("modes"), r)

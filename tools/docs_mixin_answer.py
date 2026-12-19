@@ -800,8 +800,9 @@ class DocsAnswerMixin:
         # the answer is checked against the archive's typed ledger fields and
         # the cited span before it leaves the server. It can refuse an answer
         # whose shape the question did not ask for, or render the grounded
-        # value canonically; it never looks one up. A no-op unless
-        # REBAR_FUSION_ANSWER enables it, so the default path is unchanged.
+        # value canonically; it never looks one up. Its core modes
+        # (verify,render,trace) are mandatory and cannot be switched off;
+        # REBAR_FUSION_ANSWER only adds optional modes.
         _fused_trace = None
         _docs_status = status
         try:
@@ -816,6 +817,11 @@ class DocsAnswerMixin:
             _fused_trace = _decision.trace or None
         except Exception as _why:
             sys.stderr.write("rebar fused answer failed: %s\n" % _why)
+            # The only remaining fallback is an error: keep the consumer's
+            # answer, but name the failure in the trace instead of leaving
+            # the turn looking as if the policy had run and passed.
+            _fused_trace = {"verdict": "unavailable",
+                            "reason": str(_why)[:200]}
         # The policy can only refuse an answer the consumer produced. When it
         # did, the refusal is the docs layer's own verdict and has to travel
         # back structured - with its trace - instead of falling through as a
