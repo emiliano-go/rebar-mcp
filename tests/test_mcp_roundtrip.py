@@ -112,6 +112,13 @@ gate("every tool is MCP-shaped",
 DATA = tempfile.mkdtemp(prefix="mcp_roundtrip_")
 sid = m.tool("rebar_open_session", user="default", data=DATA)["session"]
 
+# A method returning a set must cross the wire as a JSON list. The encoder's
+# str() fallback used to send "set()": truthy while empty, and a string where
+# the caller iterates the names. _docs_excluded is the one such method here.
+excluded = m.tool("rebar_engine_call", session=sid,
+                  method="_docs_excluded", args=[], kwargs={})
+gate("a set crosses the wire as a list", excluded == [], excluded)
+
 
 def turn(text, **kw):
     return m.tool("rebar_handle", text=text, session=sid, **kw)
