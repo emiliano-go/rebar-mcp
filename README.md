@@ -19,15 +19,19 @@ This repository owns the capability layer of REBAR:
   existing `unique_topic`, `set_like`, `hard_fields`, `confirm_create`,
   `secret_scan`, `totem_mirror` and `phrasing`. A new tool joins those
   behaviours by declaring the contract; no engine edit is needed.
-- `tool_data/` — the archives the tools seed from (runtime state overrides
-  this with `REBAR_TOOL_DATA`).
+- `tool_data/` — the data root the tools seed from: each user's records live
+  in `users/<user>/rebar.db` (SQLite), with the registry's `<tool>.json`
+  marker archives beside it (runtime state overrides this with
+  `REBAR_TOOL_DATA`).
 - `rebar_mcp_server/` — the engine composition (`engine.py`, `ToolCtl`) and
   the MCP server (`server.py`) that speaks JSON-RPC 2.0 over stdio. It exposes
   `rebar_handle` (one full turn), the per-record tools,
-  `rebar_engine_call`/`rebar_engine_attr` for clients that used to hold the
-  engine in-process, and `rebar_code` (a code-fixing session over one
-  repository root: atomic patches, an approval step, parsed test runs and
-  exact rollback).
+  `rebar_engine_call`/`rebar_engine_attr`/`rebar_engine_class` for clients that
+  used to hold the engine in-process, session open/close, `rebar_list_tools`,
+  `rebar_chart`, `rebar_acl`, `rebar_code_nav`, `rebar_code` (a code-fixing
+  session over one repository root: atomic patches, an approval step, parsed
+  test runs and exact rollback), and `rebar_workflow` (the opt-in composition
+  layer described below).
 - `rebar_mcp_server/declarations.py` — `load_registry()` and `mcp_tools()`:
   the MCP manifest generated from the registry.
 - `rebar_mcp_server/code_session.py` — the code-fixing session behind
