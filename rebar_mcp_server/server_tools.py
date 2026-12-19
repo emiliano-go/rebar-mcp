@@ -1,0 +1,608 @@
+"""The REBAR tools as an MCP server: the engine and the record tools over stdio.
+
+The tool implementations, their registry and the archives they seed now live
+in this repository (rebar-mcp). The model-facing turn engine is composed here
+too, because a tool call is a turn: `rebar_handle` is one full turn
+(`ToolCtl.handle`), and `rebar_engine_call` reaches the rest of the engine's
+surface for clients that used to hold it in-process.
+
+The rules layer (`core_py`) stays in the rebar repository and is imported as
+a dependency, so this process needs rebar on PYTHONPATH (the rebar MCP client
+sets that automatically; standalone use reads REBAR_HOME).
+
+Wire: JSON-RPC 2.0 over newline-delimited JSON, MCP's stdio transport.
+
+    python -m rebar_mcp_server.server            # MCP over stdio
+    python -m rebar_mcp_server.server --list     # the tool list, for inspection
+    python -m rebar_mcp_server.server --selftest # one record round trip
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+import threading
+import uuid
+
+from . import paths as _paths
+from .orgs import org_of_workspace
+from tools import chart_tool
+
+# The server owns the shipped contract: point the rules layer at its registry
+
+from rebar_mcp_server.server_control import (
+    _jsonable,
+    _open,
+    _result,
+    _session,
+    _session_arg,
+)
+
+from rebar_mcp_server.server_security import (
+    _check_caller,
+    _stage_files,
+)
+
+from rebar_mcp_server.server_state import (
+    STRICT,
+    _ORDER,
+    _SESSIONS,
+    _SESSIONS_LOCK,
+    _flag,
+)
+
+from . import server_state as _state
+
+def tool_handle(args):
+    ctl = _session_arg(args)
+    kw = {k: v for k, v in args.items()
+          if k not in ("text", "session", "session_token")}
+    files = kw.get("files")
+    if files is not None:
+        if not isinstance(files, list):
+            raise ValueError("files must be a list of [name, path] pairs")
+        clean = []
+        for f in files:
+            if (not isinstance(f, (list, tuple)) or len(f) != 2
+                    or not all(isinstance(x, str) and x for x in f)):
+                raise ValueError("files entries must be [name, path] strings")
+            clean.append((f[0], f[1]))
+        staged, directory = _stage_files(clean, ctl)
+        kw["files"] = staged
+    else:
+        directory = None
+    try:
+        return _result(ctl.handle(args.get("text") or "", **kw))
+    finally:
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+def tool_workflow(args):
+    """One turn through the workflow layer (clarification, compounds, joins).
+
+    Opt-in beside `rebar_handle`: the layer holds per-session state (a
+    half-said create, clauses queued behind a confirmation), so the engine
+    object it wraps is kept on the controller for the life of the session.
+    Which mechanisms are active is a deployment flag (REBAR_WORKFLOW and
+    REBAR_WORKFLOW_<MECHANISM>); with none set this is exactly rebar_handle.
+    """
+    ctl = _session_arg(args)
+    wf = getattr(ctl, "_workflow_engine", None)
+    if wf is None:
+        from .workflow import WorkflowEngine
+        wf = WorkflowEngine(ctl)
+        ctl._workflow_engine = wf
+    text = args.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("rebar_workflow needs non-empty text")
+    return _result(wf.turn(text))
+
+
+def tool_open(args):
+    if not _check_caller(args.get("caller_token")):
+        raise ValueError("this server was not started by the caller")
+    return _open(args)
+
+
+def tool_close(args):
+    sid = args.get("session")
+    _session(sid, args.get("session_token"))
+    with _SESSIONS_LOCK:
+        record = _SESSIONS.pop(sid, None)
+        if sid in _ORDER:
+            _ORDER.remove(sid)
+    gone = (record or {}).get("ctl")
+    if gone is not None:
+        try:
+            gone.close()
+        except Exception:
+            pass
+    return {"closed": sid}
+
+
+# In strict mode the generic engine surface is an allowlist, not "anything
+# getattr finds": a shared caller must not be able to reach process-global
+# state or another workspace through a method name. The lists are the names
+# the rebar engine actually uses; a deployment extends them with the env
+# variables instead of opening the whole class.
+_METHOD_ALLOW = frozenset({
+    "handle", "route", "do_create", "do_edit", "do_delete", "record_turn",
+    "forget_learning", "reconcile_goal", "run_due_jobs", "ensure_record_hook",
+    "capabilities", "pending", "get", "stats", "recent_rows", "feed",
+    "last_route_info", "get_session_context", "register_tool",
+    "unregister_tool",
+    "resolve_referent", "subject_from_result", "compact_preamble",
+    "merge_turns", "ex_date", "ex_time", "_load", "_save", "_read",
+    # Organisation-wide reads/writes: reachable only when the deployment is an
+    # org server (REBAR_MCP_ALLOW_CROSS_USER), checked before this allowlist.
+    "consolidate", "consolidate_routines", "metrics", "promote_word",
+    "revoke_word",
+    "_mark_write", "_settings_load", "_settings_save", "_settings_path", "_learn_get",
+    "_turn_scope", "_auto_web", "_mcp_host", "_mcp_host_delta", "_mcp_plan",
+    "_authorize", "_host_execute", "_result_text",
+    "_label_settle", "_label_verdict", "_kind_verdict",
+    "_docs_ingest", "_docs_data_files", "_docs_excluded", "_docs_forget",
+    "_docs_manifest_path", "_docs_modules", "_docs_code_example",
+    "_database_command", "_slot_fill",
+    # Account and organisation surface. Each of these checks membership itself
+    # (rebar_mcp_server.orgs), so being reachable is not being authorised.
+    "profile", "profile_set", "onboarding", "onboarding_step",
+    "org_create", "org_list", "org_get", "org_update", "org_delete",
+    "org_members", "org_member_add", "org_member_set_role",
+    "org_member_remove", "org_leave",
+    "org_invite_create", "org_invites", "org_invite_revoke",
+    "org_invite_accept", "org_join",
+    "org_settings", "org_settings_set",
+    "org_spaces", "org_space_set", "org_tenant", "org_tenant_rollback",
+    "org_secrets", "org_secret_set", "org_secret_delete",
+    "org_audit", "org_audit_verify", "org_audit_prune",
+    "org_activity", "org_quota", "org_consume_turn",
+    "org_note_turn",
+    "org_scope", "org_report", "set_org", "user_directory",
+    "org_learning", "org_learning_migrate",
+    "org_budget", "org_budget_member", "org_budget_set",
+    "org_budget_reserve", "org_budget_commit", "org_budget_release",
+    "org_sync", "org_sync_outbox", "org_sync_ack", "org_sync_merge",
+    "org_sync_conflicts", "org_sync_resolve", "org_sync_configure",
+    "org_sync_reconcile",
+    # Spaces and record ACLs (Phase 2 of the org plane). Each method checks
+    # the caller's own access; being reachable is not being authorised.
+    "space_create", "space_list", "space_get", "space_member_add",
+    "space_member_remove", "space_delete", "set_space", "active_space",
+    "relation_add", "relation_remove", "relation_list", "access_check",
+    "record_acl", "share_record", "unshare_record", "acl_report",
+    "acl_migrate",
+})
+_ATTR_ALLOW = frozenset({
+    "tools", "user", "data", "docs", "plan", "registry",
+    "actor",
+    "last_route_info", "learned_repairs", "REPAIR_LIMIT", "JOIN_STOP",
+    "DOCS_MAX_FILES", "JOBS_MAX_PER_USER",
+}) | _METHOD_ALLOW
+_CLASS_ALLOW = frozenset({"decision_key"})
+
+#: Names that reach process-wide state or every workspace. They stay off the
+#: default strict surface: a deployment that needs one opts in by name
+#: (REBAR_MCP_METHOD_ALLOW / REBAR_MCP_ATTR_ALLOW) or as a class
+#: (REBAR_MCP_ALLOW_BROAD=1).
+_BROAD_METHOD_ALLOW = frozenset({"register_tool", "unregister_tool"})
+_BROAD_ATTR_ALLOW = frozenset({"REG"})
+
+#: Methods that read every workspace under the data root. One session is one
+#: workspace, so these are refused unless the deployment says it is an
+#: organisation server (REBAR_MCP_ALLOW_CROSS_USER=1) and allowlists the name.
+_CROSS_USER_METHODS = frozenset({
+    "consolidate", "consolidate_routines", "metrics", "_all_value_words",
+    "promote_word", "revoke_word",
+})
+
+#: Methods that write without passing a turn's confirmation gate. A model
+#: holding a session token could otherwise delete a record the owner was still
+#: being asked about. They stay reachable for the background proxy (jobs,
+#: proactive pipelines) only when the deployment opts in explicitly.
+_RAW_WRITE_METHODS = frozenset({
+    "do_create", "do_edit", "do_delete", "_settings_save", "_mark_write",
+    "_save",
+})
+
+
+def _allowed(name, builtin, env_name, broad=frozenset()):
+    if not _state.STRICT:
+        return True
+    extra = {part.strip() for part in os.environ.get(env_name, "").split(",")
+             if part.strip()}
+    if name in extra:
+        return True
+    if name in broad:
+        return _flag("REBAR_MCP_ALLOW_BROAD")
+    return name in builtin
+
+
+def tool_call(args):
+    ctl = _session_arg(args)
+    method = args.get("method")
+    if not isinstance(method, str) or not method or method.startswith("__"):
+        raise ValueError("method must be a plain name")
+    if (_state.STRICT and method in _CROSS_USER_METHODS
+            and not _flag("REBAR_MCP_ALLOW_CROSS_USER")):
+        raise ValueError(
+            "method %r aggregates every workspace and is not available to "
+            "one session" % method)
+    if (_state.STRICT and method in _RAW_WRITE_METHODS
+            and not _flag("REBAR_MCP_ALLOW_RAW_WRITES")):
+        raise ValueError(
+            "method %r writes without a confirmation turn; use rebar_handle "
+            "so the owner is asked, or set REBAR_MCP_ALLOW_RAW_WRITES=1 for "
+            "the background proxy" % method)
+    if not _allowed(method, _METHOD_ALLOW, "REBAR_MCP_METHOD_ALLOW",
+                    _BROAD_METHOD_ALLOW):
+        raise ValueError("method %r is not on this server's allowlist" % method)
+    fn = getattr(ctl, method)
+    out = fn(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
+    return _result(out)
+
+
+def tool_attr(args):
+    ctl = _session_arg(args)
+    name = args.get("name")
+    if not isinstance(name, str) or not name or name.startswith("__"):
+        raise ValueError("name must be a plain attribute")
+    if not _allowed(name, _ATTR_ALLOW, "REBAR_MCP_ATTR_ALLOW",
+                    _BROAD_ATTR_ALLOW):
+        raise ValueError("attribute %r is not on this server's allowlist" % name)
+    value = getattr(ctl, name)
+    if callable(value):
+        return {"kind": "method"}
+    return {"kind": "value", "value": _jsonable(value)}
+
+
+def tool_class(args):
+    ctl = _session_arg(args)
+    name = args.get("name")
+    if not isinstance(name, str) or not name or name.startswith("__"):
+        raise ValueError("name must be a plain class attribute")
+    if not _allowed(name, _CLASS_ALLOW, "REBAR_MCP_CLASS_ALLOW"):
+        raise ValueError("class attribute %r is not on this server's allowlist" % name)
+    value = getattr(type(ctl), name)
+    if callable(value):
+        value = value(*_args(args.get("args")), **_kwargs(args.get("kwargs")))
+    return _jsonable(value)
+
+
+def tool_list_tools(args):
+    ctl = _session_arg(args)
+    return {"tools": _result(getattr(ctl, "tools", {}))}
+
+
+def tool_chart(args):
+    """Aggregate structured data and render a validated Mermaid chart."""
+    ctl = _session_arg(args)
+    return _result(chart_tool.chart_for(ctl, args))
+
+
+def tool_acl(args):
+    """One space/ACL action on the session's controller.
+
+    The controller owns every permission check (core_py.space_acl); this
+    handler only maps the tool's flat fields onto the method that implements
+    the action, so the MCP tool, the HTTP org route and ModelAPI share one
+    behaviour.
+    """
+    ctl = _session_arg(args)
+    action = str(args.get("action") or "")
+    if action == "spaces":
+        return _result(ctl.space_list(org=args.get("org")))
+    if action == "get":
+        return _result(ctl.space_get(args.get("space")))
+    if action == "create":
+        return _result(ctl.space_create(args.get("kind"), args.get("name"),
+                                        parent=args.get("parent"),
+                                        org=args.get("org")))
+    if action == "member_add":
+        return _result(ctl.space_member_add(args.get("space"),
+                                            args.get("user"),
+                                            role=args.get("role") or "reader"))
+    if action == "member_remove":
+        return _result(ctl.space_member_remove(args.get("space"),
+                                               args.get("user")))
+    if action == "delete":
+        return _result(ctl.space_delete(args.get("space")))
+    if action == "set_space":
+        return _result(ctl.set_space(args.get("space")))
+    if action == "relations":
+        return _result(ctl.relation_list(args.get("object")
+                                         or args.get("space")))
+    if action == "relation_add":
+        return _result(ctl.relation_add(args.get("object"),
+                                        args.get("relation"),
+                                        args.get("subject")))
+    if action == "relation_remove":
+        return _result(ctl.relation_remove(args.get("object"),
+                                           args.get("relation"),
+                                           args.get("subject")))
+    if action == "check":
+        return _result(ctl.access_check(args.get("principal"),
+                                        args.get("object"),
+                                        args.get("relation")))
+    if action == "record":
+        return _result(ctl.record_acl(args.get("tool"), args.get("record")))
+    if action == "share":
+        return _result(ctl.share_record(args.get("tool"), args.get("record"),
+                                        args.get("principal"),
+                                        role=args.get("role") or "reader"))
+    if action == "unshare":
+        return _result(ctl.unshare_record(args.get("tool"),
+                                          args.get("record"),
+                                          args.get("principal")))
+    if action == "report":
+        return _result(ctl.acl_report())
+    if action == "migrate":
+        return _result(ctl.acl_migrate(write=bool(args.get("write"))))
+    raise ValueError("unknown ACL action %r" % action)
+
+
+def _args(raw):
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("args must be a list")
+    return tuple(raw)
+
+
+def _kwargs(raw):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("kwargs must be an object")
+    return dict(raw)
+
+
+_ENGINE_TOOLS = [
+    {
+        "name": "rebar_handle",
+        "description": (
+            "Send one conversational turn to the REBAR engine: small talk, "
+            "record actions (meetings, expenses, shopping, contacts, facts, "
+            "documents, databases...), fact teaching, queries, and honest "
+            "abstentions. Destructive actions return pending_confirm - a "
+            "second call with the bare text 'confirm' executes. Returns the "
+            "engine response as JSON."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "the user's message"},
+                "session": {"type": "string", "description": "an open session"},
+                "session_token": {"type": "string",
+                                  "description": "the capability returned when the session opened"},
+                "files": {"type": "array", "items": {"type": "array",
+                                                     "items": {"type": "string"}},
+                           "description": "[[name, path], ...] uploaded files"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "rebar_open_session",
+        "description": ("Open an engine session (user workspace, data root and "
+                        "optional registry/policy). Sessions keep engine state "
+                        "across calls; close one with rebar_close_session."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "user": {"type": "string"},
+                "data": {"type": "string",
+                         "description": "data root (defaults to tool_data/)"},
+                "registry": {"type": "object",
+                             "description": "an injected registry document"},
+                "registry_file": {"type": "string",
+                                  "description": "path to a registry file"},
+                "policy": {"type": "object",
+                           "description": ("a policy spec: RBAC rules, "
+                                           "{rules}, {file} or "
+                                           "{module, factory}")},
+                "caller_token": {"type": "string",
+                                 "description": "the token this server was started with"},
+                "actor": {"type": "string",
+                          "description": ("the person behind the workspace "
+                                          "when it is an organisation's "
+                                          "shared one")},
+            },
+        },
+    },
+    {
+        "name": "rebar_close_session",
+        "description": "Close an engine session opened with rebar_open_session.",
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"},
+            "session_token": {"type": "string"}}, "required": ["session"]},
+    },
+    {
+        "name": "rebar_engine_call",
+        "description": ("Call one method on the engine (route, do_create, "
+                        "do_query, ...). The method name and its JSON arguments "
+                        "are given explicitly; the result is returned as JSON."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+                "method": {"type": "string"},
+                "args": {"type": "array"},
+                "kwargs": {"type": "object"},
+            },
+            "required": ["method"],
+        },
+    },
+    {
+        "name": "rebar_engine_attr",
+        "description": ("Read one engine attribute (tools, data, user, "
+                        "registry...). Answers {kind: value, value} or "
+                        "{kind: method} for a callable."),
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"},
+            "session_token": {"type": "string"},
+            "name": {"type": "string"}}, "required": ["name"]},
+    },
+    {
+        "name": "rebar_engine_class",
+        "description": "Read or call one class-level engine attribute.",
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"},
+            "session_token": {"type": "string"},
+            "name": {"type": "string"},
+            "args": {"type": "array"},
+            "kwargs": {"type": "object"}}, "required": ["name"]},
+    },
+    {
+        "name": "rebar_list_tools",
+        "description": "The registered record tools with keywords and nouns.",
+        "inputSchema": {"type": "object", "properties": {
+            "session": {"type": "string"},
+            "session_token": {"type": "string"}}},
+    },
+    {
+        "name": "rebar_chart",
+        "description": (
+            "Aggregate structured data and render a Mermaid chart with data "
+            "labels. The source is inline CSV/TSV/JSON/XML, a row list, an "
+            "owner-scoped file, or a read-only SQL query over a connected "
+            "database. The aggregate picks a dimension or time bucket, a "
+            "measure and a fold; the chart picks bar/line/pie/table, "
+            "validates the Mermaid, and falls back to a labelled table when "
+            "the requested chart cannot be drawn. Returns the Mermaid, the "
+            "labels/series it was built from, a table, notes and timing."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "object",
+                    "description": ("{kind: inline|rows|file|database, ...}. "
+                                    "inline: data + format; rows: rows; "
+                                    "file: path (inside the workspace) + "
+                                    "format; database: name (a connected "
+                                    "database) or path, plus sql or table "
+                                    "and params"),
+                    "properties": {
+                        "kind": {"type": "string",
+                                 "enum": ["inline", "rows", "file",
+                                          "database"]},
+                        "data": {"type": "string"},
+                        "format": {"type": "string"},
+                        "rows": {"type": "array", "items": {"type": "object"}},
+                        "path": {"type": "string"},
+                        "name": {"type": "string"},
+                        "sql": {"type": "string"},
+                        "table": {"type": "string"},
+                        "params": {"type": "array"},
+                    },
+                },
+                "aggregate": {
+                    "type": "object",
+                    "description": ("{group_by, time, bucket, series, "
+                                    "value, agg, sort, limit}. agg is sum, "
+                                    "count, mean, min, max or median; "
+                                    "bucket is day, week, month, quarter or "
+                                    "year; group_by is a column or list."),
+                },
+                "chart": {
+                    "type": "object",
+                    "description": ("{type: auto|bar|line|pie|table, title, "
+                                    "unit, precision, data_labels, limit}."),
+                },
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+            },
+            "required": ["source"],
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "rebar_acl",
+        "description": (
+            "Spaces and record ACLs: list the spaces this principal can "
+            "read, create a team/project space, add or remove members, "
+            "share or unshare one record, inspect one record's ACL, check a "
+            "relation, or report/migrate the ACL index. Every action checks "
+            "the caller's own access; an organisation admin does not read "
+            "content by being an admin."),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": ["spaces", "get", "create", "member_add",
+                             "member_remove", "delete", "set_space",
+                             "relations", "relation_add", "relation_remove",
+                             "check", "record", "share", "unshare",
+                             "report", "migrate"]},
+                "space": {"type": "string"},
+                "kind": {"type": "string", "enum": ["team", "project"]},
+                "name": {"type": "string"},
+                "parent": {"type": "string"},
+                "org": {"type": "string"},
+                "user": {"type": "string"},
+                "role": {"type": "string"},
+                "principal": {"type": "string"},
+                "tool": {"type": "string"},
+                "record": {"type": "string"},
+                "object": {"type": "string"},
+                "relation": {"type": "string"},
+                "subject": {"type": "string"},
+                "write": {"type": "boolean"},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": False},
+    },
+]
+
+_ENGINE_DISPATCH = {
+    "rebar_handle": tool_handle,
+    "rebar_open_session": tool_open,
+    "rebar_close_session": tool_close,
+    "rebar_engine_call": tool_call,
+    "rebar_engine_attr": tool_attr,
+    "rebar_engine_class": tool_class,
+    "rebar_list_tools": tool_list_tools,
+    "rebar_chart": tool_chart,
+    "rebar_acl": tool_acl,
+}
+
+# The workflow layer is opt-in as a tool as well as per mechanism: a
+# deployment that enables none of it sees exactly the tool list it saw
+# before, and rebar_handle keeps its behaviour either way.
+_WORKFLOW_TOOL = {
+    "name": "rebar_workflow",
+    "description": (
+        "One conversational turn through the workflow layer: it asks for a "
+        "missing field instead of dropping an incomplete request, runs mixed "
+        "compound turns clause by clause (a destructive clause waits for "
+        "'confirm' while the rest is queued), joins across record tools "
+        "('which contacts have meetings next week', 'everything about "
+        "Acme'), compiles bulk requests ('mark all invoices due before "
+        "December as paid'), keeps note payloads, remembers the last action, "
+        "and refuses an external action ('book a flight') instead of "
+        "misrouting it. Mechanisms are enabled by deployment flags; state "
+        "persists per session. Returns the engine response as JSON."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "the user's message"},
+            "session": {"type": "string", "description": "an open session"},
+            "session_token": {"type": "string",
+                              "description": "the capability returned when the session opened"},
+        },
+        "required": ["text"],
+    },
+}
+
