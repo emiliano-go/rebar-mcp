@@ -555,6 +555,27 @@ def tool_handle(args):
             shutil.rmtree(directory, ignore_errors=True)
 
 
+def tool_workflow(args):
+    """One turn through the workflow layer (clarification, compounds, joins).
+
+    Opt-in beside `rebar_handle`: the layer holds per-session state (a
+    half-said create, clauses queued behind a confirmation), so the engine
+    object it wraps is kept on the controller for the life of the session.
+    Which mechanisms are active is a deployment flag (REBAR_WORKFLOW and
+    REBAR_WORKFLOW_<MECHANISM>); with none set this is exactly rebar_handle.
+    """
+    ctl = _session_arg(args)
+    wf = getattr(ctl, "_workflow_engine", None)
+    if wf is None:
+        from .workflow import WorkflowEngine
+        wf = WorkflowEngine(ctl)
+        ctl._workflow_engine = wf
+    text = args.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("rebar_workflow needs non-empty text")
+    return _result(wf.turn(text))
+
+
 def tool_open(args):
     if not _check_caller(args.get("caller_token")):
         raise ValueError("this server was not started by the caller")
@@ -905,6 +926,49 @@ _ENGINE_DISPATCH = {
     "rebar_list_tools": tool_list_tools,
     "rebar_chart": tool_chart,
 }
+
+# The workflow layer is opt-in as a tool as well as per mechanism: a
+# deployment that enables none of it sees exactly the tool list it saw
+# before, and rebar_handle keeps its behaviour either way.
+_WORKFLOW_TOOL = {
+    "name": "rebar_workflow",
+    "description": (
+        "One conversational turn through the workflow layer: it asks for a "
+        "missing field instead of dropping an incomplete request, runs mixed "
+        "compound turns clause by clause (a destructive clause waits for "
+        "'confirm' while the rest is queued), joins across record tools "
+        "('which contacts have meetings next week', 'everything about "
+        "Acme'), compiles bulk requests ('mark all invoices due before "
+        "December as paid'), keeps note payloads, remembers the last action, "
+        "and refuses an external action ('book a flight') instead of "
+        "misrouting it. Mechanisms are enabled by deployment flags; state "
+        "persists per session. Returns the engine response as JSON."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "the user's message"},
+            "session": {"type": "string", "description": "an open session"},
+            "session_token": {"type": "string",
+                              "description": "the capability returned when the session opened"},
+        },
+        "required": ["text"],
+    },
+}
+
+
+def _workflow_enabled():
+    # The default path imports nothing: the layer is only loaded when the
+    # deployment actually set one of its flags.
+    if not any(name == "REBAR_WORKFLOW" or name.startswith("REBAR_WORKFLOW_")
+               for name in os.environ):
+        return False
+    from .workflow import WorkflowFlags
+    return WorkflowFlags.from_env().any()
+
+
+if _workflow_enabled():
+    _ENGINE_TOOLS.append(_WORKFLOW_TOOL)
+    _ENGINE_DISPATCH["rebar_workflow"] = tool_workflow
 
 
 def mcp_tools(registry=None):
