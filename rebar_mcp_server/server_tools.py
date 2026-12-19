@@ -139,6 +139,10 @@ _METHOD_ALLOW = frozenset({
     "capabilities", "pending", "get", "stats", "recent_rows", "feed",
     "last_route_info", "get_session_context", "register_tool",
     "unregister_tool",
+    # The moments gate (`rebar check`): reads the journal and replays each
+    # moment in an isolated copy. Both are per-session reads of this
+    # workspace's own journal, not cross-workspace aggregation.
+    "moment_set", "moment_score",
     "resolve_referent", "subject_from_result", "compact_preamble",
     "merge_turns", "ex_date", "ex_time", "_load", "_save", "_read",
     # Organisation-wide reads/writes: reachable only when the deployment is an
@@ -182,7 +186,7 @@ _METHOD_ALLOW = frozenset({
     "acl_migrate",
 })
 _ATTR_ALLOW = frozenset({
-    "tools", "user", "data", "docs", "plan", "registry",
+    "tools", "user", "data", "root", "docs", "plan", "registry",
     "actor",
     "last_route_info", "learned_repairs", "REPAIR_LIMIT", "JOIN_STOP",
     "DOCS_MAX_FILES", "JOBS_MAX_PER_USER",

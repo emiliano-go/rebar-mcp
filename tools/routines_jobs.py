@@ -3,6 +3,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import tempfile
+import threading
 import time
 
 from core_py import capture# noqa: F401
@@ -13,6 +16,11 @@ from core_py.reason_chain import facts_chain
 from tools import db_tool# noqa: F401
 from core_py.shared import (BUILTIN_SPECS, LEARN_STOP, WEB_RE, _ABSENT,
                      _lesson_subject_phrase, _noun_rx)
+
+#: Serializes the server-side moment replay. It swaps a process-global env
+#: var (REBAR_CAPTURE) for the duration, so two replays must not overlap; the
+#: check is an operator command, not a hot path.
+_MOMENT_REPLAY_LOCK = threading.RLock()
 
 
 def _plain(text):
@@ -521,9 +529,16 @@ class RoutinesJobsMixin:
         if r.get("status") == "abstain":
             return ("abstain", r.get("reason"))
         rec = r.get("record") or r.get("changes") or {}
+        # Volatile bookkeeping is not a decision. `valid_from` is stamped with
+        # the microsecond of the write, so two replays of the same repair never
+        # agreed while it was compared - the gate read that as a loss on every
+        # correct moment. The set is named rather than pattern-matched so a new
+        # timestamp field has to be added deliberately.
+        volatile = {"id", "ts", "created", "updated", "updated_at",
+                    "valid_from", "valid_to"}
         fields = tuple(sorted((str(k), str(v)) for k, v in rec.items()
                               if not str(k).startswith("_")
-                              and str(k) not in ("id", "ts", "created")))
+                              and str(k) not in volatile))
         return (r.get("tool"), r.get("action"), fields)
     def moment_set(self, rows=None, journal=None, limit=None, per_text=None):
         """Held out moments: journal rows that carry a hard outcome.
@@ -564,7 +579,29 @@ class RoutinesJobsMixin:
             if len(out) >= lim:
                 break
         return out
-    def moment_score(self, moments, replay):
+    def _moment_replay(self, text):
+        """Replay one text in a throwaway copy of this workspace.
+
+        The copy is the point: a replay executes the repaired turn, and
+        executing it against the live workspace would write the very record
+        the check is judging. Only ``users`` and ``orgs`` are copied - the
+        rest of the data root is not this session's. Returns the decision key,
+        or None when the turn could not be measured.
+        """
+        run = tempfile.mkdtemp(prefix="rebar_moment_")
+        try:
+            for sub in ("users", "orgs"):
+                src = os.path.join(self.root, sub)
+                if os.path.isdir(src):
+                    shutil.copytree(src, os.path.join(run, sub))
+            fresh = type(self)(user=self.user, data=run)
+            return self.decision_key(fresh.handle(text))
+        except Exception:
+            return None
+        finally:
+            shutil.rmtree(run, ignore_errors=True)
+
+    def moment_score(self, moments, replay=None):
         """Wins and losses for a candidate, judged by the record.
 
         `replay(text)` returns a decision key. For every moment the candidate
@@ -574,10 +611,31 @@ class RoutinesJobsMixin:
         and the candidate repeats it. Nothing is invented; a row the engine
         cannot measure is counted as skipped rather than guessed at.
 
+        A Python callable cannot cross the MCP wire, so a caller that has no
+        local engine (the CLI over the proxy) omits `replay`: the replay then
+        runs here, server-side, in an isolated copy. That is the same
+        comparison, not a weaker one - both texts go through the same engine.
+
         Refuses under CHECK_MIN_MOMENTS because a gate that decides on three
         moments is not a gate, and Songe reaches the same floor from the other
         direction.
         """
+        if replay is None:
+            # The whole scoring run holds the lock and hides the capture file:
+            # a replay is not a turn, and a process-global env var is the only
+            # switch capture has. A concurrent live turn is not captured for
+            # the duration of an operator's check - a small loss, and better
+            # than teaching the journal from its own replays.
+            with _MOMENT_REPLAY_LOCK:
+                saved_capture = os.environ.pop("REBAR_CAPTURE", None)
+                try:
+                    return self._moment_score(moments, self._moment_replay)
+                finally:
+                    if saved_capture is not None:
+                        os.environ["REBAR_CAPTURE"] = saved_capture
+        return self._moment_score(moments, replay)
+
+    def _moment_score(self, moments, replay):
         wins = losses = skipped = 0
         detail = []
         for m in moments:
