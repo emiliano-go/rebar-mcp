@@ -112,7 +112,12 @@ def _replace_words(expr):
     # A percent with a number on both sides is the remainder operator a
     # programmer typed; anywhere else it is "per hundred", the calculator
     # meaning. "10 % 3" stays 1 while "10% of 50" becomes a fraction.
+    # A signed right operand ("7 % -3") is modulo too, but the percent
+    # rewrite would read it as "7% minus 3" (-2.93) because the lookahead
+    # below only knows unsigned digits. Hold those aside first.
+    expr = re.sub(r"(?<=\d)\s+%\s+(?=[+-]\s*\d)", " \u0001 ", expr)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*\d)", r"(\1/100)", expr)
+    expr = expr.replace("\u0001", "%")
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*\bpercent\b", r"(\1/100)", expr,
                   flags=re.I)
     if had_percent:
@@ -226,10 +231,19 @@ def _node(node):
             raise CalcError("I can't divide by zero.")
         if isinstance(op, ast.Div):
             return _bounded(left / right)
+        # Decimal's // and % truncate toward zero while the exact Fraction
+        # evaluation (and Python, and the usual mathematical convention)
+        # floor. -7 % 3 was -1 here and 2 there, so the verifier refused the
+        # answer; 7 % -3 was even read as 7% - 3 above. Do the exact floor
+        # operation and convert the finite result back.
         if isinstance(op, ast.FloorDiv):
-            return _bounded(left // right)
+            return _bounded(decimal.Decimal(
+                Fraction(left) // Fraction(right)))
         if isinstance(op, ast.Mod):
-            return _bounded(left % right)
+            q = Fraction(left) // Fraction(right)
+            rem = Fraction(left) - q * Fraction(right)
+            return _bounded(decimal.Decimal(rem.numerator)
+                            / decimal.Decimal(rem.denominator))
         if isinstance(op, ast.Pow):
             return _power(left, right)
     # Names, calls, attributes, subscripts and everything else land here:
