@@ -92,6 +92,36 @@ rebar-tools                           # MCP over stdio
 The rebar checkout launches the same server itself; nothing here needs to be
 started by hand for a normal REBAR turn.
 
+## Workflow layer
+
+`rebar_workflow` is an opt-in turn surface beside `rebar_handle` for requests
+that are more than one record action: a half-said create that should be asked
+about, a mixed compound whose destructive clause waits behind the existing
+confirm gate, a question that spans tools, a bulk change stated in words, a
+note payload, the last action, or an external action this workspace cannot
+perform.
+
+It is off by default and every mechanism has its own switch. With no flag set
+the tool is not even listed, and the layer is the engine verbatim.
+
+| Flag | Mechanism |
+|---|---|
+| `REBAR_WORKFLOW=1` | master switch (all of the below) |
+| `REBAR_WORKFLOW_CLARIFY` | ask for a missing field and carry the request over |
+| `REBAR_WORKFLOW_COMPOUND` | clause queue, confirm gating, anaphor binding |
+| `REBAR_WORKFLOW_FANOUT` | cross-tool dossier, relation join, money total |
+| `REBAR_WORKFLOW_GRAPH` | registry-driven identity/relation graph for fanout |
+| `REBAR_WORKFLOW_BULK` | bulk requests through the structured preview token |
+| `REBAR_WORKFLOW_PAYLOAD` | note payload capture |
+| `REBAR_WORKFLOW_MEMORY` | last-action memory |
+| `REBAR_WORKFLOW_GUARD` | external-action, health and calendar guards |
+
+`REBAR_WORKFLOW_<MECHANISM>=0` turns one mechanism off under the master
+switch. The layer keeps one bounded slot per conversation (one clarification,
+one deferred clause list, one bulk preview) on the session's engine; every
+mutation still goes through the engine's own confirm, policy, journal and
+undo path, and every read through its policy-filtered `_read`.
+
 ## Tests
 
 ```bash
@@ -113,6 +143,9 @@ python3 tests/test_command_definition.py
 python3 tests/test_organ_python_perf.py
 python3 tests/bench_mcp_overhead.py    # 20-prompt parity + interleaved latency
 python3 tests/test_mcp_security.py     # security regressions for the MCP surface
+python3 tests/test_workflow_mechanisms.py # one gate per workflow mechanism
+python3 tests/test_workflow_parity.py  # flags off = engine; per-flag isolation
+python3 tests/test_mcp_workflow.py     # the layer over the strict MCP wire
 python3 tests/test_showcase_fixture.py # the showcase baseline, and safe re-seeding
 ```
 
