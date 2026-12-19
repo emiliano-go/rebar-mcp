@@ -586,7 +586,8 @@ class LearningMixin:
             return None
         self._org_learning_audit(org, "learning.%s.denied" % action, target,
                                  {"role": role})
-        return {"ok": False, "reason": "forbidden", "org": org, "role": role,
+        return {"ok": False, "code": "forbidden",
+                "reason": "forbidden", "org": org, "role": role,
                 "detail": ("the %s role cannot change shared learning; an "
                            "admin or owner must" % role)}
 
