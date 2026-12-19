@@ -33,6 +33,8 @@ from . import paths as _paths
 from .orgs import org_of_workspace
 from tools import chart_tool
 
+from . import code_nav
+
 # The server owns the shipped contract: point the rules layer at its registry
 
 from rebar_mcp_server.server_control import (
@@ -284,6 +286,12 @@ def tool_chart(args):
     """Aggregate structured data and render a validated Mermaid chart."""
     ctl = _session_arg(args)
     return _result(chart_tool.chart_for(ctl, args))
+
+
+def tool_code_nav(args):
+    """Symbol/reference/caller search and context packing over a repository."""
+    ctl = _session_arg(args)
+    return _result(code_nav.run(ctl, args))
 
 
 def tool_acl(args):
@@ -564,8 +572,47 @@ _ENGINE_TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False,
                         "idempotentHint": False, "openWorldHint": False},
     },
+    {
+        "name": "rebar_code_nav",
+        "description": (
+            "Code navigation over a local repository: build or update an "
+            "incremental code index, then search symbols, find a definition, "
+            "list references or callers, pack multi-file context under a "
+            "token budget, outline a file, or follow its import graph. Every "
+            "hit carries a file:line citation. Read-only apart from the "
+            "index cached in the session workspace."),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action", "root"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["index", "search", "definition", "references",
+                             "callers", "context", "outline", "imports",
+                             "stats"],
+                },
+                "root": {"type": "string",
+                         "description": "repository root (inside the roots this server serves)"},
+                "query": {"type": "string",
+                          "description": "search text for search/context"},
+                "name": {"type": "string",
+                         "description": "symbol name for definition/references/callers"},
+                "path": {"type": "string",
+                         "description": "repo-relative file for outline/imports"},
+                "k": {"type": "integer",
+                      "description": "maximum hits (1-500, default 20)"},
+                "budget": {"type": "integer",
+                           "description": "context token budget (256-64000, default 12000)"},
+                "rebuild": {"type": "boolean",
+                            "description": "index: reparse every file instead of updating"},
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+            },
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
+    },
 ]
-
 _ENGINE_DISPATCH = {
     "rebar_handle": tool_handle,
     "rebar_open_session": tool_open,
@@ -576,6 +623,7 @@ _ENGINE_DISPATCH = {
     "rebar_list_tools": tool_list_tools,
     "rebar_chart": tool_chart,
     "rebar_acl": tool_acl,
+    "rebar_code_nav": tool_code_nav,
 }
 
 # The workflow layer is opt-in as a tool as well as per mechanism: a
