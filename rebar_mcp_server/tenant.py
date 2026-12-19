@@ -83,10 +83,6 @@ def tenant_doc_path(root, org):
     return os.path.join(tenant_root(root, org), TENANT_DOC)
 
 
-def tenant_marker_path(root, org):
-    return os.path.join(tenant_data_dir(root, org), TENANT_MARKER)
-
-
 def workspace_user(uid):
     """The principal for a workspace id, unchanged by the tenant move."""
     return str(uid or "")
