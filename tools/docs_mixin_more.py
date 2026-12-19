@@ -162,6 +162,12 @@ class DocsMoreMixin:
             self._docs_reload()
             if self.docs is None:
                 return None   # no archive: fall through to the normal pipeline
+        # a code archive can diagram structure (imports, call trees) from the
+        # parsed index; let _docs_answer render that instead of extracting
+        # sentences from a chunk that merely mentions the subject
+        _idx = self._docs_code_index()
+        if _idx is not None and _idx.answer(text) is not None:
+            return None
         tail = re.sub(r"[^\w\s-]", " ", m.group(1) or "").strip().lower()
         if tail in DIAGRAM_ANAPHORA:
             subject = self._docs_topic

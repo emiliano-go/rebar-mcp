@@ -71,6 +71,40 @@ from tools.docs_patterns import (
 )
 
 class DocsAnswerMixin:
+    def _docs_code_index(self):
+        """The structure index of the ingested code, built once per archive.
+
+        A question about a function, a class, an import or a call graph is a
+        question about structure, and retrieval over text cannot answer it
+        even when it quotes the right file. The index is keyed by the
+        archive's source and file list, so a re-ingest rebuilds it and an
+        unchanged archive reuses it. None when the archive holds no code.
+        """
+        docs = self.docs if isinstance(self.docs, dict) else None
+        if not docs:
+            return None
+        files = tuple(docs.get("files") or ())
+        if not files:
+            return None
+        key = (docs.get("source"), files)
+        cached = getattr(self, "_code_index_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            from core_py.code_index import CodeIndex
+            src = docs.get("source") or ""
+            root = None
+            if src and os.path.isdir(src) and all(
+                    os.path.abspath(f).startswith(os.path.abspath(src) + os.sep)
+                    for f in files):
+                root = src
+            idx = CodeIndex(files, root=root)
+        except Exception as e:      # never let an index failure eat the turn
+            sys.stderr.write("rebar code index failed: %s\n" % e)
+            idx = None
+        self._code_index_cache = (key, idx)
+        return idx
+
     def _docs_code_example(self, text):
         """A code question over the loaded archive: answer with a real,
         cited code block instead of handing the turn to the code lane.
@@ -93,6 +127,14 @@ class DocsAnswerMixin:
         own = _docs_own_snippet_explanation(text)
         if own is not None:
             return own
+        # structure questions (symbol, import, call graph, walkthrough,
+        # failure, diagram) are answered from the parsed code, not from a
+        # chunk that happens to contain the word
+        _idx = self._docs_code_index()
+        if _idx is not None:
+            got = _idx.answer(text)
+            if got is not None:
+                return got
         if not text or not _DOC_CODE_RE.search(text):
             return None
         if HOW_WORKS_RE.match(text):
