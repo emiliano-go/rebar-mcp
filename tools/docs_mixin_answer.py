@@ -803,6 +803,7 @@ class DocsAnswerMixin:
         # value canonically; it never looks one up. A no-op unless
         # REBAR_FUSION_ANSWER enables it, so the default path is unchanged.
         _fused_trace = None
+        _docs_status = status
         try:
             from organ import fused_answer as _fused_answer
             _span_text = ""
@@ -815,6 +816,11 @@ class DocsAnswerMixin:
             _fused_trace = _decision.trace or None
         except Exception as _why:
             sys.stderr.write("rebar fused answer failed: %s\n" % _why)
+        # The policy can only refuse an answer the consumer produced. When it
+        # did, the refusal is the docs layer's own verdict and has to travel
+        # back structured - with its trace - instead of falling through as a
+        # bare None that loses the reason and the field evidence.
+        _fused_refused = status == "abstain" and _docs_status == "answer"
         if status == "abstain" and not memory_only and "code" in q.lower():
             # A code question reaches this layer only because no record tool
             # matched it, and the archive is prose: quoting a manual passage
@@ -840,10 +846,18 @@ class DocsAnswerMixin:
                     q_list = None
             try:
                 if q_list and q_list(q):
-                    return {"status": "abstain", "reason": "no_tool",
-                            "detail": "documents say: %s" % value}
+                    out = {"status": "abstain", "reason": "no_tool",
+                           "detail": "documents say: %s" % value}
+                    if _fused_trace:
+                        out["fused_answer"] = _fused_trace
+                    return out
             except Exception:
                 pass
+            if _fused_refused:
+                return {"status": "abstain", "reason": "fused_answer",
+                        "tool": "docs", "action": "query",
+                        "detail": value,
+                        "fused_answer": _fused_trace or {}}
             return None
         if isinstance(span, tuple):
             src = self._docs_source(span[0], span[1])

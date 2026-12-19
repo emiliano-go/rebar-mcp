@@ -6,7 +6,9 @@ method with a small fake consumer, so the hook is exercised where it lives:
 
   * with REBAR_FUSION_ANSWER off the answer is unchanged;
   * with verify on, an answer whose shape the question did not ask for is
-    refused (the method returns None and the turn abstains);
+    refused as a structured abstain that carries its trace;
+  * a consumer that abstains by itself still falls through to the pipeline
+    (no fused verdict, no fabricated trace);
   * with render on, a unit the question asked for is dropped and the trace
     rides the response;
   * the trace is JSON and carries the bounded field context.
@@ -96,18 +98,46 @@ def run(value, question, modes):
 Q_MONTHS = "How many months before my anniversary did Rachel get engaged?"
 Q_KOREA = "How long was I in Korea for?"
 
-r = run("2 months", Q_MONTHS, None)
+r = run("2 months", Q_MONTHS, "0")
 gate("off keeps the consumer answer", r and r.get("value") == "2 months", r)
+r = run("2 months", Q_MONTHS, None)
+gate("the default applies the gated policy",
+     r and (r.get("fused_answer") or {}).get("modes"), r)
 
 r = run("North and South", Q_KOREA, "verify,trace")
-gate("verify refuses a prose duration", r is None, r)
+gate("verify refuses a prose duration",
+     r and r.get("status") == "abstain" and r.get("reason") == "fused_answer",
+     r)
+refusal = (r or {}).get("fused_answer") or {}
+gate("the refusal carries its trace", refusal.get("verdict") == "abstain"
+     and refusal.get("fingerprint"), refusal.get("verdict"))
+gate("the refusal trace is bounded JSON", len(str(refusal)) < 4000)
 
 r = run("2 months", Q_MONTHS, "verify,render,trace")
-gate("render keeps the grounded number", r and r.get("value") == "2", r)
+gate("safe render keeps the grounded unit", r and r.get("value") ==
+     "2 months", r)
+r = run("2 months", Q_MONTHS, "verify,render,canon,trace")
+gate("canon drops the asked unit", r and r.get("value") == "2", r)
 trace = (r or {}).get("fused_answer") or {}
 gate("the trace rides the response", trace.get("verdict") == "render"
      and trace.get("fingerprint"), trace.get("verdict"))
 gate("the trace is bounded JSON", len(str(trace)) < 4000)
+
+
+class AbstainingConsumer(FakeConsumer):
+    def answer(self, q, L, ctx, depth=False):
+        return ("abstain", "nothing on record", None)
+
+
+def run_abstaining(question, modes):
+    os.environ["REBAR_FUSION_ANSWER"] = modes
+    ctl = FakeCtl("")
+    ctl.ce = AbstainingConsumer()
+    return ctl._docs_answer(question)
+
+
+r = run_abstaining(Q_KOREA, "verify,trace")
+gate("a consumer abstain still falls through", r is None, r)
 
 os.environ.pop("REBAR_FUSION_ANSWER", None)
 print("FUSED-HOOK-%s (%d failed)" % ("OK" if not fails else "FAILED", fails))
