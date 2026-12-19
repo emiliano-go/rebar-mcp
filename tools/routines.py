@@ -891,6 +891,9 @@ class RoutinesMixin:
         if refused is not None:
             refused.update({"routines": 0, "written": None})
             return refused
+        denied = self._org_learning_denied("routines")
+        if denied is not None:
+            return denied
         base = os.path.join(self.root, "users")
         uids = self._org_member_uids()
         if uids is None:
@@ -901,7 +904,9 @@ class RoutinesMixin:
         today = time.strftime("%Y-%m-%d")
         out = {}
         for uid in uids:
-            user_dir = os.path.join(base, uid)
+            user_dir = self._member_workspace(base, uid)
+            if user_dir is None:
+                continue
             for name in self.tools:
                 try:
                     loaded = sqlite_store.load_records(user_dir, name)
@@ -920,6 +925,8 @@ class RoutinesMixin:
             if tools:
                 keep[tok] = tools
         self._org_routines_save(keep)
+        self._org_learning_audit(self._org_name(), "learning.routines", None,
+                                 {"routines": len(keep)})
         return {"org": org, "routines": len(keep),
                 "written": self._org_routines_path(),
                 "scope": ("legacy_all_workspaces"

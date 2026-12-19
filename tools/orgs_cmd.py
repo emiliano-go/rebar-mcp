@@ -141,6 +141,14 @@ class OrgsMixin:
         """Admin view of the organisation's audit trail."""
         return self._org_store().audit(org, self.user, limit=limit)
 
+    def org_audit_verify(self, org):
+        """Recompute the audit chain and compare it with its anchor."""
+        return self._org_store().verify_audit(org, self.user)
+
+    def org_audit_prune(self, org, days=None):
+        """Apply audit retention (admin only), keeping a verifiable base."""
+        return self._org_store().prune_audit(org, self.user, days=days)
+
     def org_activity(self, org, limit=50):
         """Member view: the shape of activity, details only for admins."""
         return self._org_store().activity(org, self.user, limit=limit)

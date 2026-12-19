@@ -731,10 +731,10 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         self._turn_org = str(org).strip() if org else None
         # Belt and braces for the rule above: a platform whose separator is
         # not the one we checked still cannot resolve outside the data root,
-        # and a person's workspace stays inside users/ while an organisation
-        # stays inside its own orgs/<org>/ directory.
-        data_abs = os.path.abspath(self.data)
-        if os.path.commonpath([data_abs, self.root]) != self.root:
+        # and a symlinked workspace must not make the textual prefix true.
+        data_abs = os.path.realpath(self.data)
+        root_real = os.path.realpath(self.root)
+        if os.path.commonpath([data_abs, root_real]) != root_real:
             raise ValueError("invalid user %r: it leaves the data root" % (user,))
         org_of_user = _org_of_workspace(self.user)
         if org_of_user:
