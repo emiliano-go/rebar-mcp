@@ -12,6 +12,8 @@ from core_py import rebar_access# noqa: F401
 from core_py.shared import (HOSTILE_RE, LEARN_DECLINE, NO_STOCK_ADVICE, SECRET_RE, _verb_hit, _vocabulary, aggregate_plan, names_the_store, qualifier_word, subject_word)
 from organ import grounding
 
+from tools import evidence_digest
+
 
 LEARN_TEACH_QUOTED_RE = re.compile(
     r'^"([^"]{2,60})"\s+(?:means|is)\s+(.{2,60})[.?!]*$', re.I)
@@ -113,17 +115,20 @@ class LearnMiscMixin:
                 out[key] = json.dumps(rec[key], sort_keys=True, default=str)
         return out
     def _digest(self, tool, rec):
-        """A fingerprint of one answer's claim, computable outside REBAR.
+        """A fingerprint of one cited record, computable outside REBAR.
 
         Anyone holding the answer can read the archive and recompute this,
         which is what makes the claim checkable rather than merely confident.
         `verify_answer.py` does exactly that, sharing no code with this method.
+
+        The encoding is `rebar-evidence-v2` (tools/evidence_digest.py): the
+        whole stored record, canonically, not the registry-declared
+        projection.  The projection said nothing about a field the registry
+        never declared, so such a field could change after the citation
+        without invalidating it.  `rec` must be the record as the archive
+        stores it, which is what the verifier reads again.
         """
-        import hashlib
-        body = json.dumps({"tool": tool, "id": str(rec.get("id")),
-                           "fields": self._project(tool, rec)},
-                          sort_keys=True, default=str)
-        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+        return evidence_digest.digest_of(tool, rec)
     def _is_past(self, text):
         """Whether the question asks what a value used to be."""
         return bool(PAST_RE.search((text or "").lower()))
