@@ -406,20 +406,43 @@ class LearningMixin:
             os.makedirs(parent, exist_ok=True)
         self._private_json(p, dict(sorted(d.items())), dir_mode=None)
 
+    def _org_binding(self):
+        """(organisation name, where it came from) for this turn.
+
+        Resolution is per call, never a process-global fact: the workspace's
+        own org principal wins, then an explicit turn binding, then the legacy
+        environment/state file. The first two are authoritative - a turn that
+        names an organisation never silently falls back to another one -
+        while the legacy pair exists only for installations with no
+        membership document yet.
+        """
+        workspace = str(getattr(self, "_org_scope", None) or "").strip()
+        if workspace:
+            return workspace, "workspace"
+        turn = str(getattr(self, "_turn_org", None) or "").strip()
+        if turn:
+            return turn, "turn"
+        env = str(os.environ.get("REBAR_ORG") or "").strip()
+        if env:
+            return env, "env"
+        state = str(self._state_get().get("org") or "").strip()
+        if state:
+            return state, "state"
+        return None, None
+
     def _org_name(self):
         """Which organisation this workspace belongs to, or None.
 
         A shared org workspace (``org-<id>``) is bound by its own name, which
         is the strongest possible statement and cannot drift with an env var.
-        Otherwise the environment wins so a unit file can set it, the state
-        file keeps it across a restart, and unset means there is no org layer
-        at all rather than an empty one that answers questions it has no
-        evidence for.
+        An explicit turn binding is next. Otherwise the environment wins so a
+        unit file can set it, the state file keeps it across a restart, and
+        unset means there is no org layer at all rather than an empty one that
+        answers questions it has no evidence for. Every source is resolved
+        again on each call, so one process serving two people cannot hand one
+        of them the other's organisation.
         """
-        name = str(getattr(self, "_org_scope", None)
-                   or os.environ.get("REBAR_ORG") or "").strip()
-        if not name:
-            name = str(self._state_get().get("org") or "").strip()
+        name, source = self._org_binding()
         if not name:
             return None
         # the name becomes a directory, so it may not carry a path
@@ -432,28 +455,54 @@ class LearningMixin:
         if self.user == "org-" + safe:
             return safe
         try:
-            from rebar_mcp_server.orgs import org_binding_allowed
+            from rebar_mcp_server.orgs import OrgStore, org_binding_allowed
         except Exception:
             return safe
-        return safe if org_binding_allowed(self.root, self.user, safe) else None
+        if not org_binding_allowed(self.root, self.user, safe):
+            return None
+        # A turn-named organisation must be backed by real membership: an
+        # untrusted name never reaches the legacy all-workspace sweep.
+        if source == "turn":
+            try:
+                if not OrgStore(self.root).has_membership(safe):
+                    return None
+            except Exception:
+                return None
+        return safe
+
+    def set_turn_org(self, org):
+        """Bind (or clear) the organisation for this controller's turns.
+
+        Per-turn state on the instance, not a process-wide variable, so two
+        sessions in one process cannot inherit each other's organisation. A
+        later turn may call it again; nothing is cached between turns.
+        """
+        name = str(org or "").strip()
+        self._turn_org = name or None
+        bound, source = self._org_binding()
+        return {"turn_org": self._turn_org, "org": self._org_name(),
+                "source": source, "requested": bound}
 
     def _org_member_uids(self):
         """The workspaces an organisation-wide scan may read, or None.
 
         None means "no organisation membership is recorded" (a legacy org), so
         the caller keeps its old sweep of every workspace. A recorded
-        organisation bounds the sweep to its own people: one organisation's
-        consolidation never reads another's records.
+        organisation bounds the sweep to its own people - and an empty member
+        list means nobody, never everybody: one organisation's consolidation
+        never reads another's records.
         """
         org = self._org_name()
         if not org:
             return None
         try:
             from rebar_mcp_server.orgs import OrgStore
-            uids = OrgStore(self.root).member_uids(org)
+            store = OrgStore(self.root)
+            if not store.has_membership(org):
+                return None
+            return store.member_uids(org)
         except Exception:
             return None
-        return uids or None
 
     def set_org(self, name):
         """Bind this workspace to an organisation, or clear the binding."""
@@ -476,15 +525,24 @@ class LearningMixin:
         return os.path.join(d, "pending.json") if d else None
 
     def _org_entries(self):
-        p = self._org_phrasing_path()
-        if not p:
+        """Active phrasing entries this turn's actor may read.
+
+        Membership is re-checked on every read (no cache to expire), so a
+        removed member's next turn is empty; revoked tombstones are filtered
+        by the store, so a stale legacy file cannot resurrect a word.
+        """
+        org = self._org_name()
+        if not org:
             return {}
         try:
-            d = json.load(open(p))
+            from rebar_mcp_server.orgs import OrgStore
+            rows = OrgStore(self.root).learning_entries(
+                org, self.user, kind="phrasing")
         except Exception:
             return {}
-        words = d.get("words") if isinstance(d, dict) else None
-        return words if isinstance(words, dict) else {}
+        # The engine's contract is word -> entry; the store's ids carry the
+        # kind so one document can hold phrasing and routines together.
+        return {str(e.get("key")): e for e in rows.values() if e.get("key")}
 
     def _org_phrasing_get(self):
         """Organisation words this person may use, with value words removed.
@@ -611,12 +669,21 @@ class LearningMixin:
             return denied
         mu = self.ORG_MIN_USERS if min_users is None else int(min_users)
         mn = self.ORG_MIN_USES if min_uses is None else int(min_uses)
-        if self._org_name() is None:
+        org = self._org_name()
+        if org is None:
             return {"org": None, "reason": "no org configured",
                     "candidates": [], "written": None}
+        refused = self._org_learning_refusal("member")
+        if refused is not None:
+            refused.update({"candidates": [], "written": None})
+            return refused
         expired = self._org_prune()
         if rows is None:
             rows = capture.read(journal or None)
+        # A recorded organisation reads only its own people's rows: a journal
+        # line attributed to an outsider is not evidence about this group.
+        uids = self._org_member_uids()
+        allowed = None if uids is None else set(uids)
         people, uses = {}, {}
         for r in rows:
             if not isinstance(r, dict) or r.get("verdict") != capture.ACCEPTED:
@@ -626,6 +693,8 @@ class LearningMixin:
             if not text or not prop:
                 continue
             who = str(r.get("user") or "").strip()
+            if allowed is not None and who not in allowed:
+                continue
             for w in self._dropped_words(text, prop):
                 uses[w] = uses.get(w, 0) + 1
                 if who:
@@ -640,23 +709,44 @@ class LearningMixin:
             if len(who) < mu or uses[w] < mn:
                 continue
             cands.append({"word": w, "users": len(who), "uses": uses[w],
-                          "lineage": sorted(who)})
+                          "lineage": sorted(who), "source": "journal"})
         p = self._org_pending_path()
         self._private_json(p, {"candidates": cands})
-        return {"org": self._org_name(), "reason": None,
+        return {"org": org, "reason": None,
                 "rows": len(rows), "considered": len(uses),
                 "min_users": mu, "min_uses": mn,
                 "candidates": cands, "written": p,
                 "promoted": len(promoted), "expired": expired,
+                "scope": ("legacy_all_workspaces" if allowed is None
+                          else "membership"),
                 "routines": self.consolidate_routines()}
 
+    def _org_learning_refusal(self, need="member"):
+        """A refusal when this actor may not touch the shared layer now."""
+        org = self._org_name()
+        if not org:
+            return None
+        from rebar_mcp_server.orgs import OrgStore
+        got = OrgStore(self.root).learning_access(org, self.user, need=need)
+        if got.get("ok"):
+            return None
+        return {"org": org, "code": got.get("code"),
+                "reason": got.get("error") or "forbidden"}
+
     def promote_word(self, word):
-        """Move one proposal into the layer, with the lineage behind it."""
+        """Move one proposal into the layer, with the lineage behind it.
+
+        Promotion is a shared write: a real organisation requires the admin
+        role (the store audits who promoted what, when and from which
+        proposal), while a legacy deployment with no membership document
+        keeps its old env-bound behaviour.
+        """
         denied = self._cross_user_refusal("word promotion")
         if denied is not None:
             return denied
         w = (word or "").strip().lower()
-        if self._org_name() is None:
+        org = self._org_name()
+        if org is None:
             return {"ok": False, "reason": "no org configured"}
         p = self._org_pending_path()
         try:
@@ -671,45 +761,76 @@ class LearningMixin:
         ents = self._org_entries()
         day = time.strftime("%Y-%m-%d")
         prev = ents.get(w) if isinstance(ents.get(w), dict) else {}
-        ents[w] = {"users": int(hit.get("users") or 0),
-                   "uses": int(hit.get("uses") or 0),
-                   "first": prev.get("first") or day,
-                   "last": day,
-                   "lineage": sorted(str(x) for x in
-                                     (hit.get("lineage") or []))}
-        self._org_save(ents)
+        out = self._org_store().learning_promote(
+            org, self.user, "phrasing", w,
+            evidence={"users": int(hit.get("users") or 0),
+                      "uses": int(hit.get("uses") or 0),
+                      "first": prev.get("first") or day,
+                      "last": day,
+                      "lineage": sorted(str(x) for x in
+                                        (hit.get("lineage") or []))},
+            source="consolidate")
+        if not out.get("ok"):
+            return out
         rest = [c for c in cands if str(c.get("word")) != w]
         self._private_json(p, {"candidates": rest})
-        return {"ok": True, "word": w, "users": ents[w]["users"],
-                "uses": ents[w]["uses"], "lineage": ents[w]["lineage"]}
+        ent = out.get("entry") or {}
+        return {"ok": True, "word": w, "users": ent.get("users"),
+                "uses": ent.get("uses"), "lineage": ent.get("lineage"),
+                "provenance": ent.get("provenance"),
+                "role": out.get("role")}
 
     def revoke_word(self, word):
-        """Take a word out of the layer. Effective on the next turn."""
+        """Take a word out of the layer. Effective on the next turn.
+
+        The entry becomes a tombstone with provenance instead of vanishing,
+        so an old process still holding the legacy file cannot bring it back.
+        """
         denied = self._cross_user_refusal("word revocation")
         if denied is not None:
             return denied
         w = (word or "").strip().lower()
-        if self._org_name() is None:
+        org = self._org_name()
+        if org is None:
             return {"ok": False, "reason": "no org configured"}
         ents = self._org_entries()
         if w not in ents:
             return {"ok": False, "reason": "not in the layer"}
-        del ents[w]
-        self._org_save(ents)
-        return {"ok": True, "word": w, "remaining": len(ents)}
+        out = self._org_store().learning_revoke(
+            org, self.user, "phrasing", w, reason="operator")
+        if not out.get("ok"):
+            return out
+        return {"ok": True, "word": w, "remaining": out.get("remaining"),
+                "provenance": (out.get("entry") or {}).get("provenance"),
+                "role": out.get("role")}
 
     def _org_save(self, ents):
-        p = self._org_phrasing_path()
-        if not p:
+        """Replace the shared phrasing layer (the legacy operator contract).
+
+        Writes the legacy document and the versioned one under one lock, so a
+        concurrent save can never leave a torn document or lose a tombstone.
+        """
+        org = self._org_name()
+        if not org:
             return
-        self._private_json(p, {"version": 1,
-                               "words": dict(sorted(ents.items()))})
+        self._org_store().learning(org).replace_phrasing(
+            ents or {}, actor=self.user)
 
     def org_report(self):
-        """What the layer holds, for the operator command."""
+        """What the layer holds, for the operator command.
+
+        ``binding`` names where this turn's organisation came from, so an
+        operator can see when a legacy env/state binding is in force instead
+        of a workspace or turn binding.
+        """
         ents = self._org_entries()
-        return {"org": self._org_name(), "root": self._org_dir(),
-                "count": len(ents), "words": dict(sorted(ents.items()))}
+        _name, source = self._org_binding()
+        return {"org": self._org_name(), "binding": source,
+                "legacy_binding": source in ("env", "state"),
+                "root": self._org_dir(), "count": len(ents),
+                "words": dict(sorted(ents.items())),
+                "provenance": {w: (e.get("provenance") or {})
+                               for w, e in sorted(ents.items())}}
 
     def _routines_path(self):
         return os.path.join(self.data, "routines.json")
@@ -740,25 +861,27 @@ class LearningMixin:
         return os.path.join(d, "routines.json") if d else None
 
     def _org_routines_get(self):
-        p = self._org_routines_path()
-        if not p:
+        """Active shared routines this turn's actor may read.
+
+        Membership is re-checked on every read, exactly like phrasing: a
+        removed member reads nothing on the next turn, and a revoked routine
+        stays revoked even if a legacy file still lists it.
+        """
+        org = self._org_name()
+        if not org:
             return {}
         try:
-            with open(p) as fh:
-                d = json.load(fh)
+            from rebar_mcp_server.orgs import OrgStore
+            return OrgStore(self.root).learning_routines(org, self.user)
         except Exception:
             return {}
-        r = (d or {}).get("routines") if isinstance(d, dict) else None
-        return r if isinstance(r, dict) else {}
 
     def _org_routines_save(self, routines):
-        p = self._org_routines_path()
-        if not p:
+        org = self._org_name()
+        if not org:
             return
-        self._private_json(p, {"version": 1,
-                               "derived": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                               "routines": dict(sorted(
-                                   (routines or {}).items()))})
+        self._org_store().learning(org).replace_routines(
+            routines or {}, actor=self.user)
 
     def _routine_is_stale(self, entry):
         return self._stale(entry, self.ROUTINE_DAYS)

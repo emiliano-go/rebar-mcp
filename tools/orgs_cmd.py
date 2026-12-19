@@ -148,3 +148,13 @@ class OrgsMixin:
     def org_scope(self, org, for_turn=True):
         """Where an org-scoped turn may run, after membership is checked."""
         return self._org_store().scope(org, self.user, for_turn=for_turn)
+
+    # -- shared learning ----------------------------------------------
+    def org_learning(self, org, include_revoked=True):
+        """The shared learning layer with provenance, for members."""
+        return self._org_store().learning_summary(
+            org, self.user, include_revoked=bool(include_revoked))
+
+    def org_learning_migrate(self, org):
+        """Backfill the versioned layer from legacy files (admin)."""
+        return self._org_store().learning_migrate(org, self.user)

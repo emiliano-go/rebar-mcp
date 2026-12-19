@@ -682,7 +682,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
     def __init__(self, user="default", data=None, registry=None,
                  policy=None, hooks=(), on_turn_start=None,
                  on_turn_end=None, hooks_raise=True,
-                 cross_user_allowed=True, settings_root=None):
+                 cross_user_allowed=True, settings_root=None, org=None):
         # registry: benches inject a generated registry (enterprise scale
         # tests); production passes None and loads tools_registry.json
         # multi-user: every user gets an isolated workspace under
@@ -716,6 +716,11 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
             candidate = self.user[len("org-"):]
             if candidate:
                 self._org_scope = candidate
+        # An explicit organisation for this controller's turns. It is
+        # instance state (one session, one turn at a time), never a
+        # process-wide binding: a server that serves two organisations from
+        # one process cannot leak one into the other's turn.
+        self._turn_org = str(org).strip() if org else None
         # Belt and braces for the rule above: a platform whose separator is
         # not the one we checked still cannot resolve outside users/.
         users_root = os.path.join(self.root, "users")
