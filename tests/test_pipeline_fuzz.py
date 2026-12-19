@@ -551,6 +551,66 @@ def retry_undo(m):
     r = m.handle(sid, "skip this step")
     gate("G2 skip with no plan abstains", r.get("status") == "abstain", r)
 
+    # --- taking a whole plan back ----------------------------------------
+    # A plan is several writes; "cancel" has always kept them. The undo trail
+    # makes the completed steps reversible, newest first, and only while each
+    # row still holds what the step left.
+    sid = fresh(m)
+    drive(m, sid, "add milk to my shopping list, then add eggs")
+    gate("G3 the setup plan wrote two items", items(m, sid) == {"milk", "eggs"},
+         items(m, sid))
+    r = m.handle(sid, "plan status")
+    gate("G3 a finished plan reports what can be undone",
+         r.get("undoable") == 2, r)
+    r = m.handle(sid, "undo the plan")
+    gate("G4 undo the plan reverts every step",
+         r.get("status") == "done" and r.get("undone") == 2
+         and items(m, sid) == set(), (r, items(m, sid)))
+    r = m.handle(sid, "undo the plan")
+    gate("G4 a second undo has nothing left and abstains",
+         r.get("status") == "abstain", r)
+
+    # a row changed after the plan is refused, never silently overwritten
+    sid = fresh(m)
+    drive(m, sid, "add a contact for Uma in Berlin, then add a contact "
+                  "for Vic in Rome")
+    _, preview = m.tool("contacts", session=sid, action="edit",
+                        ops={"filter": {"title": "Uma"},
+                             "changes": {"city": "Paris"}})
+    m.tool("contacts", session=sid, action="edit",
+           ops={"filter": {"title": "Uma"}, "changes": {"city": "Paris"},
+                "confirm_token": (preview or {}).get("confirm_token")})
+    cities = {x.get("title"): x.get("city")
+              for x in archive(m, sid, "contacts")}
+    gate("G5 the row was changed after the plan",
+         cities == {"Uma in Berlin": "Paris", "Vic in Rome": "Rome"}, cities)
+    r = m.handle(sid, "undo the plan")
+    gate("G5 undo refuses a row that changed after the plan",
+         r.get("undone") == 1 and r.get("refused") == 1
+         and {x.get("title") for x in archive(m, sid, "contacts")}
+         == {"Uma in Berlin"},
+         (r, archive(m, sid, "contacts")))
+
+    # cancel keeps the completed steps, and they stay undoable
+    sid = fresh(m)
+    m.handle(sid, "add milk to my shopping list, then add a zorblax "
+                  "widget to my shopping list")
+    r = m.handle(sid, "cancel the plan")
+    gate("G6 cancel keeps what ran and says it can be taken back",
+         r.get("action") == "cancel" and "undo the plan" in (r.get("note") or "")
+         and items(m, sid) == {"milk"}, (r, items(m, sid)))
+    r = m.handle(sid, "undo the plan")
+    gate("G6 ... and the kept step is still undoable",
+         r.get("undone") == 1 and items(m, sid) == set(), (r, items(m, sid)))
+
+    # a query step after a write must not capture the same inverse again
+    sid = fresh(m)
+    drive(m, sid, "add milk to my shopping list, then what's on my "
+                  "shopping list")
+    r = m.handle(sid, "undo the plan")
+    gate("G7 a non-writing step is not captured twice",
+         r.get("undone") == 1 and items(m, sid) == set(), r)
+
 
 # --- H. malformed plan IR and hostile text --------------------------------
 
