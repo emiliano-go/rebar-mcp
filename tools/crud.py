@@ -130,8 +130,12 @@ class CrudMixin:
         same remaining fields and values are the same thing said twice.
         Numbers compare as numbers, so 25 and 25.0 are one amount.
         """
+        # owner/tenant/space/acl are stamped by _acl_before_save after this
+        # check, so without them here a record's first copy (already stamped)
+        # and its restatement (not yet stamped) never compared equal and every
+        # repeated create wrote a second row.
         ignore = {"id", "valid_from", "stated_since", "was", "created",
-                  "uses"}
+                  "uses", "owner", "tenant", "space", "acl"}
         parts = []
         for k, v in (rec or {}).items():
             # A relation's stored id is derived from the name beside it, so
