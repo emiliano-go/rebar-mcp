@@ -44,7 +44,9 @@ from rebar_mcp_server.server_control import (
 )
 
 from rebar_mcp_server.server_security import (
+    _allowed_roots,
     _check_caller,
+    _inside,
     _stage_files,
 )
 
@@ -347,6 +349,82 @@ def tool_acl(args):
     raise ValueError("unknown ACL action %r" % action)
 
 
+
+def tool_code(args):
+    """One code-fixing action over the session's repository root.
+
+    The state (staged changes, approval tokens, applied changes) lives on the
+    controller, so it follows the session and disappears when it closes. This
+    handler owns the root check and the action table; the guarantees (atomic
+    patches, exact rollback, parsed test output) live in code_session.
+    """
+    ctl = _session_arg(args)
+    action = str(args.get("action") or "")
+    from . import code_session as _code
+    if action == "open":
+        # The session's own workspace is the narrow default. The deployment
+        # root is deliberately not used: it holds every user's workspace.
+        workspace = os.path.abspath(ctl.data)
+        root = args.get("root") or workspace
+        if not isinstance(root, str) or not root:
+            raise ValueError("root must be a directory path")
+        if not os.path.isabs(root):
+            root = os.path.join(workspace, root)
+        allowed = _allowed_roots() + [workspace]
+        real = _inside(root, allowed)
+        if real is None:
+            raise ValueError(
+                "code root %r is outside the roots this process serves"
+                % (root,))
+        if not os.path.isdir(real):
+            raise ValueError("code root %r is not a directory" % (root,))
+        previous = getattr(ctl, "_code_session", None)
+        if previous is not None:
+            previous.close()
+        session = _code.CodeSession(real,
+                                    policy=args.get("policy") or "confirm")
+        ctl._code_session = session
+        return session.status()
+    session = getattr(ctl, "_code_session", None)
+    if session is None:
+        raise ValueError(
+            "no code session is open: call rebar_code with action=open first")
+    if action == "status":
+        return session.status()
+    if action == "read":
+        return session.read(args.get("path"), args.get("start"),
+                            args.get("end"))
+    if action == "search":
+        return session.search(args.get("pattern"), args.get("glob"),
+                              args.get("max_results") or 100)
+    if action == "context":
+        return session.context(args.get("path"), args.get("line"),
+                               args.get("before", 3), args.get("after", 3))
+    if action == "diff":
+        return session.diff(args.get("change"))
+    if action == "apply":
+        return session.stage_patch(patch=args.get("patch"),
+                                   edits=args.get("edits"))
+    if action == "approve":
+        return session.approve(args.get("change"))
+    if action == "commit":
+        return session.commit(args.get("change"),
+                              args.get("approval_token"))
+    if action == "rollback":
+        return session.rollback(args.get("change"),
+                                all_changes=bool(args.get("all")))
+    if action == "test":
+        return session.run_tests(args.get("runner") or "pytest",
+                                 args.get("target") or "",
+                                 args.get("args"),
+                                 args.get("timeout") or 120)
+    if action == "close":
+        result = session.close(rollback=bool(args.get("rollback")))
+        ctl._code_session = None
+        return result
+    raise ValueError("unknown code action %r" % action)
+
+
 def _args(raw):
     if raw is None:
         return ()
@@ -564,6 +642,72 @@ _ENGINE_TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False,
                         "idempotentHint": False, "openWorldHint": False},
     },
+    {
+        "name": "rebar_code",
+        "description": (
+            "Fix code in one repository root. open starts a session over "
+            "root (default: this workspace) with policy auto, confirm or "
+            "deny; read, search and context inspect files (context adds the "
+            "enclosing function); apply stages a unified diff (patch) or "
+            "exact old/new edits atomically and returns the diff; approve "
+            "hands out the token commit requires (a harness can route "
+            "approve to a person); test runs pytest or unittest and returns "
+            "parsed failures with file:line; rollback restores the exact "
+            "pre-image of one change or all of them; close ends the session. "
+            "Nothing runs through a shell."),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": ["open", "status", "read", "search", "context",
+                             "diff", "apply", "approve", "commit",
+                             "rollback", "test", "close"]},
+                "root": {"type": "string",
+                         "description": "open: repository root (default: "
+                                        "this session's data root)"},
+                "policy": {"type": "string",
+                           "enum": ["auto", "confirm", "deny"],
+                           "description": "open: auto applies immediately, "
+                                          "confirm needs approve+commit, "
+                                          "deny is read-only"},
+                "path": {"type": "string",
+                         "description": "read/context: file under the root"},
+                "start": {"type": "number"},
+                "end": {"type": "number"},
+                "line": {"type": "number",
+                         "description": "context: the line to centre on"},
+                "before": {"type": "number"},
+                "after": {"type": "number"},
+                "pattern": {"type": "string",
+                            "description": "search: a regular expression"},
+                "glob": {"type": "string"},
+                "max_results": {"type": "number"},
+                "patch": {"type": "string",
+                          "description": "apply: a unified diff"},
+                "edits": {"type": "array", "items": {"type": "object"},
+                          "description": "apply: [{path, old, new}, ...]"},
+                "change": {"type": "string",
+                           "description": "a change id from apply"},
+                "approval_token": {"type": "string",
+                                   "description": "commit: the token approve returned"},
+                "all": {"type": "boolean",
+                        "description": "rollback: every applied change"},
+                "runner": {"type": "string",
+                           "enum": ["pytest", "unittest", "python"]},
+                "target": {"type": "string"},
+                "args": {"type": "array", "items": {"type": "string"}},
+                "timeout": {"type": "number"},
+                "rollback": {"type": "boolean",
+                             "description": "close: restore every applied change first"},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True,
+                        "idempotentHint": False, "openWorldHint": False},
+    },
 ]
 
 _ENGINE_DISPATCH = {
@@ -576,6 +720,7 @@ _ENGINE_DISPATCH = {
     "rebar_list_tools": tool_list_tools,
     "rebar_chart": tool_chart,
     "rebar_acl": tool_acl,
+    "rebar_code": tool_code,
 }
 
 # The workflow layer is opt-in as a tool as well as per mechanism: a

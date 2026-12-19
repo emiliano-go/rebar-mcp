@@ -23,11 +23,18 @@ This repository owns the capability layer of REBAR:
   this with `REBAR_TOOL_DATA`).
 - `rebar_mcp_server/` — the engine composition (`engine.py`, `ToolCtl`) and
   the MCP server (`server.py`) that speaks JSON-RPC 2.0 over stdio. It exposes
-  `rebar_handle` (one full turn), the per-record tools, and
+  `rebar_handle` (one full turn), the per-record tools,
   `rebar_engine_call`/`rebar_engine_attr` for clients that used to hold the
-  engine in-process.
+  engine in-process, and `rebar_code` (a code-fixing session over one
+  repository root: atomic patches, an approval step, parsed test runs and
+  exact rollback).
 - `rebar_mcp_server/declarations.py` — `load_registry()` and `mcp_tools()`:
   the MCP manifest generated from the registry.
+- `rebar_mcp_server/code_session.py` — the code-fixing session behind
+  `rebar_code`: unified-diff and exact-edit patches applied all-or-nothing,
+  pre-images for rollback, a pytest/unittest runner whose failures are parsed
+  to file:line, and the approve/commit protocol for a harness that wants a
+  person between a diff and a write.
 - `rebar_mcp_server/testing.py` — the documented local seam for tests that
   must monkeypatch an engine instance (a spy, a flag, a module clock). It
   composes the same engine the server composes, in process; the shipped path
