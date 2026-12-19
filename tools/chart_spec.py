@@ -118,9 +118,17 @@ def _norm_spec(spec, rows, columns):
         raise ChartError("value column %r is not in the dataset (%s)"
                          % (value, ", ".join(columns[:12])))
     group_by = spec.get("group_by")
-    if isinstance(group_by, str):
+    if group_by is None:
+        group_by = []
+    elif isinstance(group_by, str):
         group_by = [group_by]
-    group_by = [str(g) for g in (group_by or [])]
+    elif isinstance(group_by, (list, tuple)):
+        group_by = list(group_by)
+    else:
+        raise ChartError("group_by must be a column name or a list of them")
+    if any(not isinstance(g, (str, int)) for g in group_by):
+        raise ChartError("group_by entries must be column names")
+    group_by = [str(g) for g in group_by]
     for g in group_by:
         if g not in columns:
             raise ChartError("group_by column %r is not in the dataset"
@@ -139,7 +147,7 @@ def _norm_spec(spec, rows, columns):
     if limit is not None:
         try:
             limit = int(limit)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ChartError("limit must be a whole number")
         if limit < 1:
             raise ChartError("limit must be at least 1")
@@ -176,6 +184,7 @@ def _accumulate(rows, plan):
     order = []
     skipped = 0
     unparsed_dates = 0
+    date_cache = {}
 
     def stats():
         return {"sum": 0.0, "n": 0, "min": math.inf, "max": -math.inf,
@@ -184,7 +193,12 @@ def _accumulate(rows, plan):
     for row in rows:
         label = None
         if time_col:
-            bucket = bucket_date(row.get(time_col), plan["bucket"])
+            raw = row.get(time_col)
+            key = raw if isinstance(raw, str) else str(raw)
+            if key in date_cache:
+                bucket = date_cache[key]
+            else:
+                bucket = date_cache[key] = bucket_date(raw, plan["bucket"])
             if bucket is None:
                 unparsed_dates += 1
                 continue
@@ -293,39 +307,38 @@ def _sort_and_limit(agg, plan, notes):
                "n": [s["n"][i] for i in order]} for s in series]
     limit = plan["limit"]
     if limit and len(labels) > limit:
-        keep = max(1, limit - 1)
-        rest = range(keep, len(labels))
-        if plan["agg"] in ("sum", "count"):
+        if limit > 1 and plan["agg"] in ("sum", "count", "mean", "min", "max"):
+            keep = limit - 1
+            rest = range(keep, len(labels))
             labels = labels[:keep] + ["Other"]
             for s in series:
-                s["values"] = (s["values"][:keep]
-                               + [sum(v or 0 for v in s["values"][keep:])])
-                s["n"] = s["n"][:keep] + [sum(s["n"][keep:])]
-        elif plan["agg"] in ("mean", "min", "max"):
-            labels = labels[:keep] + ["Other"]
-            for s in series:
-                tail = [(v, n) for v, n in zip(s["values"][keep:],
-                                              s["n"][keep:]) if n]
-                if plan["agg"] == "mean":
-                    tot = sum(v * n for v, n in tail)
-                    cnt = sum(n for _v, n in tail)
-                    other = tot / cnt if cnt else None
-                elif plan["agg"] == "min":
-                    other = min((v for v, _n in tail), default=None)
+                if plan["agg"] in ("sum", "count"):
+                    s["values"] = (s["values"][:keep]
+                                   + [sum(v or 0 for v in s["values"][keep:])])
+                    s["n"] = s["n"][:keep] + [sum(s["n"][keep:])]
                 else:
-                    other = max((v for v, _n in tail), default=None)
-                s["values"] = s["values"][:keep] + [other]
-                s["n"] = s["n"][:keep] + [sum(n for _v, n in tail)]
-        else:
-            labels = labels[:keep]
-            for s in series:
-                s["values"] = s["values"][:keep]
-                s["n"] = s["n"][:keep]
-        if len(labels) > keep:
+                    tail = [(v, n) for v, n in zip(s["values"][keep:],
+                                                  s["n"][keep:]) if n]
+                    if plan["agg"] == "mean":
+                        tot = sum(v * n for v, n in tail)
+                        cnt = sum(n for _v, n in tail)
+                        other = tot / cnt if cnt else None
+                    elif plan["agg"] == "min":
+                        other = min((v for v, _n in tail), default=None)
+                    else:
+                        other = max((v for v, _n in tail), default=None)
+                    s["values"] = s["values"][:keep] + [other]
+                    s["n"] = s["n"][:keep] + [sum(n for _v, n in tail)]
             notes.append("%d groups folded into Other" % len(rest))
         else:
+            # One label plus "Other" would be over the limit, and a median
+            # has no additive Other: drop the tail and say so.
             notes.append("%d groups beyond the limit were dropped"
-                         % len(rest))
+                         % (len(labels) - limit))
+            labels = labels[:limit]
+            for s in series:
+                s["values"] = s["values"][:limit]
+                s["n"] = s["n"][:limit]
     return {"labels": labels, "series": series,
             "skipped": agg["skipped"],
             "unparsed_dates": agg["unparsed_dates"]}

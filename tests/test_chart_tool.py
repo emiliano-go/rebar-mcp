@@ -378,7 +378,144 @@ gate("drawn charts all validate",
      len(drawn) == 3 and all(not C.validate_mermaid(t) for t in drawn),
      [C.validate_mermaid(t) for t in drawn])
 
-# --- 14. Deterministic -----------------------------------------------------
+# --- 14. Edges that used to crash or lie ------------------------------------
+# A chart-level limit runs after aggregation; it must keep the envelope the
+# chart chooser reads and still respect the cap.
+out = envelope({"kind": "inline", "data": xml_text, "format": "xml"},
+               {"group_by": "region", "value": "price", "agg": "sum"},
+               {"type": "bar", "limit": 2})
+gate("chart limit is applied", len(out["chart"]["labels"]) == 2,
+     out["chart"]["labels"])
+gate("chart limit keeps the aggregate",
+     out["chart"]["type"] == "bar" and out["aggregate"]["agg"] == "sum",
+     out.get("aggregate"))
+out = envelope({"kind": "inline", "data": xml_text, "format": "xml"},
+               {"group_by": "region", "value": "price", "agg": "sum"},
+               {"type": "bar", "limit": 1})
+gate("a limit of one is one label", len(out["chart"]["labels"]) == 1,
+     out["chart"]["labels"])
+
+for opts, needle in [({"precision": "abc"}, "precision"),
+                     ({"limit": "abc"}, "limit"),
+                     ({"limit": float("inf")}, "limit")]:
+    try:
+        envelope({"kind": "inline", "data": csv_text, "format": "csv"},
+                 {"group_by": "region", "value": "sales", "agg": "sum"},
+                 opts)
+        gate("refuses bad %s" % needle, False, opts)
+    except C.ChartError as exc:
+        gate("refuses bad %s" % needle, needle in str(exc), exc)
+
+for spec in ({"group_by": 42}, {"group_by": ["region", None]}):
+    try:
+        envelope({"kind": "inline", "data": csv_text, "format": "csv"}, spec)
+        gate("refuses bad group_by %r" % (spec["group_by"],), False)
+    except C.ChartError:
+        gate("refuses bad group_by %r" % (spec["group_by"],), True)
+
+try:
+    envelope({"kind": "inline", "data": "a,b\n1," + "x" * 200000})
+    gate("a pasted cell over the CSV field limit is refused", False)
+except C.ChartError as exc:
+    gate("a pasted cell over the CSV field limit is refused",
+         "CSV" in str(exc), exc)
+
+# The shapes real exports carry, read the same way in both locales.
+gate("number shapes from exports",
+     C.to_number("-$5.00") == -5 and C.to_number("(1,234.50)") == -1234.5
+     and C.to_number("\u20ac1.234,56") == 1234.56
+     and C.to_number("1,234.56") == 1234.56
+     and C.to_number("\u22125") == -5,
+     [C.to_number(x) for x in
+      ("-$5.00", "(1,234.50)", "\u20ac1.234,56", "1,234.56", "\u22125")])
+
+# The table is the always-true fallback: a cell must not break it.
+out = envelope({"kind": "inline", "data": 'k,v\n"a|b",1\n"x\ny",2\n',
+                "format": "csv"},
+               {"group_by": "k", "value": "v", "agg": "sum"},
+               {"type": "table"})
+table = out["chart"]["table"]
+gate("table escapes a pipe", "a\\|b" in table, table)
+gate("table keeps a row on one line", "x<br>y" in table, table)
+
+# A real value is never printed as zero.
+gate("tiny values are not zero",
+     C.format_value(0.0001) != "0" and C.format_value(1e-9) != "0",
+     (C.format_value(0.0001), C.format_value(1e-9)))
+gate("negative zero is zero", C.format_value(-0.0) == "0",
+     C.format_value(-0.0))
+
+# The validator reads labels the way Mermaid does.
+gate("quoted bracket label validates",
+     not C.validate_mermaid('xychart-beta\n    x-axis ["a[b", "c"]\n'
+                            '    y-axis 0 --> 10\n    bar [1, 2]'))
+gate("pie label ending in a backslash is rejected",
+     bool(C.validate_mermaid('pie showData\n    "a\\\\" : 1\n    "b" : 2')))
+
+# A bad query is a request error with a sentence, not a raw sqlite error.
+try:
+    envelope({"kind": "database", "path": db_path, "sql": "select from"})
+    gate("bad SQL is a chart error", False)
+except C.ChartError as exc:
+    gate("bad SQL is a chart error", "SQL" in str(exc), exc)
+
+try:
+    envelope({"kind": "database", "path": db_path,
+              "sql": "select region from orders where region = 'x'; "
+                     "drop table orders; --"})
+    gate("SQL injection refused", False)
+except C.ChartError:
+    gate("SQL injection refused", True)
+out = envelope({"kind": "database", "path": db_path,
+                "sql": "select count(*) as n from orders"}, {"agg": "count"})
+gate("injection left the table intact", out["status"] == "done", out)
+
+# --- 15. Seeded request fuzz: only ChartError, and never an invalid chart ---
+import random as _random  # noqa: E402
+
+_rng = _random.Random(4242)
+_datasets = [
+    "k,v\na,1\nb,2\nc,3\n", "k,v\n,1\n2,\n-3,0\n", "a,b\n1,2\n",
+    "k,v\n\"x|y\",1\n\"p\nq\",2\n", "k,v\n1e-9,1\n1e9,-2\n",
+    "k,v\né,1\n南,2\n", "a\n1\n2\n3\n", "a,b,c\nx,1,2026-01-01\n",
+]
+_specs = [
+    {}, {"agg": "sum", "value": "v", "group_by": "k"},
+    {"agg": "count", "group_by": "k"}, {"agg": "mean", "value": "v"},
+    {"agg": "median", "value": "v", "group_by": "k", "limit": 2},
+    {"agg": "sum", "value": "v", "time": "k", "bucket": "month"},
+    {"agg": "sum", "value": "v", "group_by": "k", "series": "k"},
+]
+_opts = [{}, {"type": "bar"}, {"type": "line"}, {"type": "pie"},
+         {"type": "table"}, {"limit": 1}, {"limit": 2}, {"precision": 0},
+         {"data_labels": False}]
+_fuzz_bad = []
+for _ in range(200):
+    _source = {"kind": "inline", "data": _rng.choice(_datasets)}
+    _spec = dict(_rng.choice(_specs))
+    _opt = dict(_rng.choice(_opts))
+    try:
+        _out = envelope(_source, _spec, _opt)
+    except C.ChartError:
+        continue
+    except Exception as _exc:                 # a fuzz failure, not a crash
+        _fuzz_bad.append("%s: %s" % (type(_exc).__name__, _exc))
+        continue
+    if _out.get("status") != "done":
+        continue
+    _chart = _out["chart"]
+    if _chart.get("mermaid") and C.validate_mermaid(_chart["mermaid"]):
+        _fuzz_bad.append("invalid mermaid: %r" % _chart["mermaid"][:80])
+    if len(_chart.get("labels") or []) > 60:
+        _fuzz_bad.append("%d labels over the cap" % len(_chart["labels"]))
+    for _row in (_chart.get("table") or "").splitlines():
+        if _row.startswith("|") and _row.count("|") - len(
+                __import__("re").findall(r"\\\|", _row)) != 2 + len(
+                _chart.get("series") or []):
+            _fuzz_bad.append("table row with the wrong cells: %r" % _row[:80])
+gate("seeded request fuzz", not _fuzz_bad, _fuzz_bad[:2])
+
+# --- 16. Deterministic -----------------------------------------------------
 a = envelope({"kind": "inline", "data": xml_text, "format": "xml"},
              {"time": "date", "value": "price", "agg": "sum"})
 b = envelope({"kind": "inline", "data": xml_text, "format": "xml"},
