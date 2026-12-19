@@ -613,6 +613,11 @@ _METHOD_ALLOW = frozenset({
     "org_audit", "org_activity", "org_quota", "org_consume_turn",
     "org_note_turn",
     "org_scope", "org_report", "set_org", "user_directory",
+    "org_budget", "org_budget_member", "org_budget_set",
+    "org_budget_reserve", "org_budget_commit", "org_budget_release",
+    "org_sync", "org_sync_outbox", "org_sync_ack", "org_sync_merge",
+    "org_sync_conflicts", "org_sync_resolve", "org_sync_configure",
+    "org_sync_reconcile",
 })
 _ATTR_ALLOW = frozenset({
     "tools", "user", "data", "docs", "plan", "registry",
