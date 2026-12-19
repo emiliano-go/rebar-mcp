@@ -270,6 +270,16 @@ class BudgetStore:
         with self._read() as conn:
             return [dict(row) for row in conn.execute(sql, args)]
 
+    def lease(self, lease_id):
+        """One lease as it was written, or None: who holds it, what it covers.
+
+        The ledger is the authority on a hold's owner; a caller checking that
+        a commit or release comes from the person who made it reads here
+        instead of trusting the request.
+        """
+        with self._read() as conn:
+            return self._lease_dict(conn, str(lease_id or ""))
+
     # -- leases --------------------------------------------------------
     def _reclaim(self, conn, now):
         rows = conn.execute(

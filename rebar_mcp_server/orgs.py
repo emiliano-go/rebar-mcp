@@ -1821,7 +1821,9 @@ class OrgStore:
 
         The audit row records who, what and for which audience - never the
         value. The lease is advisory in Phase 0 (the consumer is in-process);
-        the expiry is returned so a caller can refuse a stale one.
+        the expiry is returned so a caller can refuse a stale one. Handing a
+        value to a caller is an administrator's act, exactly like reading it
+        directly: a member or viewer must not be able to lease a secret.
         """
         name = str(name or "")
         try:
@@ -1830,7 +1832,7 @@ class OrgStore:
             return OrgError("invalid_lease", "ttl_s must be a number").payload()
         try:
             with _file_lock(self._lock_path(org)):
-                self._require(org, actor)
+                self._require(org, actor, "admin")
                 data = self._load_secrets(org)
                 if name not in data:
                     return OrgError("not_found", "no such secret").payload()
@@ -2242,8 +2244,17 @@ class OrgStore:
     def budget_commit(self, org, actor, lease, amount=None):
         """Turn a hold into spend; the amount can never exceed the hold."""
         try:
-            self._require(org, actor, "member")
-            out = self._budget(org).commit(lease, amount=amount, actor=actor)
+            role = self._require(org, actor, "member")
+            ledger = self._budget(org)
+            held = ledger.lease(lease)
+            if isinstance(held, dict) and held.get("actor") \
+                    and held["actor"] != actor \
+                    and ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
+                return OrgError(
+                    "forbidden",
+                    "only the holder or an organisation admin may commit "
+                    "this lease").payload()
+            out = ledger.commit(lease, amount=amount, actor=actor)
             out["org"] = org
             return out
         except OrgError as exc:
@@ -2254,8 +2265,17 @@ class OrgStore:
     def budget_release(self, org, actor, lease, reason=None):
         """Give a hold back unspent (a failed or cancelled unit of work)."""
         try:
-            self._require(org, actor, "member")
-            out = self._budget(org).release(lease, reason=reason, actor=actor)
+            role = self._require(org, actor, "member")
+            ledger = self._budget(org)
+            held = ledger.lease(lease)
+            if isinstance(held, dict) and held.get("actor") \
+                    and held["actor"] != actor \
+                    and ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
+                return OrgError(
+                    "forbidden",
+                    "only the holder or an organisation admin may release "
+                    "this lease").payload()
+            out = ledger.release(lease, reason=reason, actor=actor)
             out["org"] = org
             return out
         except OrgError as exc:
