@@ -629,14 +629,16 @@ class CrudMixin:
                 "observation",
                 "rebar event: %s %s %s" % (tool, action, rid),
                 statement,
-                ["rebar", "memory:episodic", "tool:" + tool,
-                 "action:" + action, "user:" + self.user],
-                metadata={"rebar": True, "rebar_user": self.user,
-                          "kind": "episodic", "tool": tool,
-                          "action": action, "record": rid,
-                          "observation":
-                          "an event in the owner's own tools, written by the "
-                          "journal so it can be recalled by tool and moment"},
+                self._memory_tags(
+                    ["rebar", "memory:episodic", "tool:" + tool,
+                     "action:" + action, "user:" + self.user]),
+                metadata=self._memory_meta(
+                    {"rebar": True, "rebar_user": self.user,
+                     "kind": "episodic", "tool": tool,
+                     "action": action, "record": rid,
+                     "observation":
+                     "an event in the owner's own tools, written by the "
+                     "journal so it can be recalled by tool and moment"}),
                 asserted_by="runtime",
                 valid_from=stamp)
         except Exception as e:
@@ -740,16 +742,19 @@ class CrudMixin:
                     try:
                         c.memory_create(
                             "observation", title, statement,
-                            ["rebar", "memory:documentary", file_tag, tag],
-                            metadata={"rebar": True, "rebar_user": self.user,
-                                      "kind": "documentary", "file": name,
+                            self._memory_tags(
+                                ["rebar", "memory:documentary", file_tag,
+                                 tag]),
+                            metadata=self._memory_meta(
+                                {"rebar": True, "rebar_user": self.user,
+                                 "kind": "documentary", "file": name,
                                       "section": where,
                                       "anchor": [s["start"], s["end"]],
                                       "chars": len(text),
-                                      "observation":
-                                      "a section of a document the owner "
-                                      "ingested, kept with the file and the "
-                                      "byte range it was read from"},
+                                 "observation":
+                                 "a section of a document the owner "
+                                 "ingested, kept with the file and the "
+                                 "byte range it was read from"}),
                             asserted_by="runtime", valid_from=stamp)
                         written += 1
                         break
@@ -771,6 +776,36 @@ class CrudMixin:
         return {"written": written, "files_skipped": skipped,
                 "failed": failed, "deferred": deferred}
 
+    def _tenant_scope(self):
+        """(org, space) when this turn runs in an organisation workspace."""
+        from rebar_mcp_server.orgs import org_of_workspace
+        org = org_of_workspace(self.user)
+        return (org, "org") if org else (None, None)
+
+    def _memory_tags(self, tags):
+        """Add the organisation and space tags an org turn's memory needs.
+
+        The Totem store is shared by the whole OS account, so ownership is a
+        tag convention. A row written in an org workspace already carries
+        user:org-<id>; naming the org and the space beside it makes an
+        owner/org query possible without parsing the workspace id.
+        """
+        out = list(tags or [])
+        org, space = self._tenant_scope()
+        if org:
+            for tag in ("org:" + org, "space:" + space):
+                if tag not in out:
+                    out.append(tag)
+        return out
+
+    def _memory_meta(self, meta):
+        out = dict(meta or {})
+        org, space = self._tenant_scope()
+        if org:
+            out.setdefault("rebar_org", org)
+            out.setdefault("rebar_space", space)
+        return out
+
     def _totem_mirror_create(self, tool, rec):
         c = self._totem()
         if c is None:
@@ -782,13 +817,15 @@ class CrudMixin:
                 "observation",
                 "rebar fact: %s (user:%s)" % (title, self.user),
                 self._totem_statement(rec),
-                ["rebar", "memory:factual", "fact", "user:" + self.user,
-                 "topic:" + title],
-                metadata={"rebar": True, "rebar_user": self.user,
-                          "topic": title, "value": rec.get("value", ""),
-                          "observation":
-                          "user-stated personal fact, taught via the "
-                          "REBAR facts tool"},
+                self._memory_tags(
+                    ["rebar", "memory:factual", "fact", "user:" + self.user,
+                     "topic:" + title]),
+                metadata=self._memory_meta(
+                    {"rebar": True, "rebar_user": self.user,
+                     "topic": title, "value": rec.get("value", ""),
+                     "observation":
+                     "user-stated personal fact, taught via the "
+                     "REBAR facts tool"}),
                 asserted_by="user",
                 # a fact the owner dated began when they said it did: without
                 # this the store dated every fact from the moment it was taught,
@@ -834,13 +871,15 @@ class CrudMixin:
                 "observation",
                 "rebar fact: %s (user:%s)" % (title, self.user),
                 self._totem_statement(rec),
-                ["rebar", "memory:factual", "fact", "user:" + self.user,
-                 "topic:" + title],
-                metadata={"rebar": True, "rebar_user": self.user,
-                          "topic": title, "value": rec.get("value", ""),
-                          "observation":
-                          "user-stated personal fact, taught via the "
-                          "REBAR facts tool"},
+                self._memory_tags(
+                    ["rebar", "memory:factual", "fact", "user:" + self.user,
+                     "topic:" + title]),
+                metadata=self._memory_meta(
+                    {"rebar": True, "rebar_user": self.user,
+                     "topic": title, "value": rec.get("value", ""),
+                     "observation":
+                     "user-stated personal fact, taught via the "
+                     "REBAR facts tool"}),
                 asserted_by="user", valid_from=stamp, supersedes_id=old)
             mid = r.get("id") if isinstance(r, dict) else None
             if not mid:
@@ -979,12 +1018,14 @@ class CrudMixin:
         statement = ("%s settled that %s is %s on a list."
                      % (self.user, lab, action))
         title = "rebar procedure: %s is %s" % (lab, action)
-        meta = {"rebar": True, "rebar_user": self.user,
-                "memory": "procedural", "label": lab, "verdict": verdict,
-                "observation":
-                "a labelling rule the owner settled by answering a question"}
-        tags = ["rebar", "memory:procedural", "procedure",
-                "user:" + self.user, "label:" + lab]
+        meta = self._memory_meta(
+            {"rebar": True, "rebar_user": self.user,
+             "memory": "procedural", "label": lab, "verdict": verdict,
+             "observation":
+             "a labelling rule the owner settled by answering a question"})
+        tags = self._memory_tags(
+            ["rebar", "memory:procedural", "procedure",
+             "user:" + self.user, "label:" + lab])
         try:
             mid = None
             for it in (c.memory_search(query=lab, tags=["rebar", "procedure"],

@@ -110,6 +110,22 @@ class OrgsMixin:
         """Admin change to settings; caps are validated by harness_caps."""
         return self._org_store().set_settings(org, self.user, patch)
 
+    def org_spaces(self, org):
+        """The spaces inside the organisation's tenant and where it lives."""
+        return self._org_store().spaces(org, self.user)
+
+    def org_space_set(self, org, space, **fields):
+        """Admin change to one space's metadata (name, visibility, ...)."""
+        return self._org_store().set_space(org, self.user, space, **fields)
+
+    def org_tenant(self, org):
+        """Where the organisation's shared workspace lives and its migration."""
+        return self._org_store().tenant(org, self.user)
+
+    def org_tenant_rollback(self, org):
+        """Owner-only: serve the legacy workspace again (reversible, audited)."""
+        return self._org_store().rollback_tenant(org, self.user)
+
     def org_secrets(self, org):
         """Secret names and whether they are set; values are never returned."""
         return self._org_store().secrets_list(org, self.user)

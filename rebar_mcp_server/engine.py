@@ -164,6 +164,8 @@ BUNDLED = _registry_path()  # shipped contract lives here
 # BUNDLED so they keep working when the live path is redirected underneath.
 from rebar_mcp_server.paths import data_root as _data_root  # noqa: E402
 DATA = _data_root()
+from rebar_mcp_server import tenant as _tenant  # noqa: E402
+from rebar_mcp_server.orgs import org_of_workspace as _org_of_workspace  # noqa: E402
 # Per-thread re-entrancy counter for the cross-process turn lock (see
 # ToolCtl._turn_lock): the lock is only taken at depth zero, so a turn that
 # calls back into the engine cannot deadlock against itself.
@@ -696,7 +698,13 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # the root holds users/ and orgs/: keeping it addressable is what lets
         # the organisation layer live beside the workspaces it is shared by
         self.root = os.path.abspath(data or DATA)
-        self.data = os.path.join(self.root, "users", self.user)
+        # A person's workspace stays users/<uid>. An organisation's shared
+        # workspace is one tenant under orgs/<org>/data (see tenant.py): the
+        # principal is still org-<org>, so every subsystem keeps working, but
+        # a 400-member org scan touches one store instead of 400 directories
+        # and one SQLite handle each. The legacy users/org-<org> tree is
+        # migrated by copy and kept for rollback.
+        self.data = _tenant.resolve_cached(self.root, self.user)
         # An organisation's shared workspace keeps its settings in the org
         # directory, not in the workspace, so one organisation has one set of
         # caps however many processes serve it. A person's workspace leaves
@@ -722,10 +730,20 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # one process cannot leak one into the other's turn.
         self._turn_org = str(org).strip() if org else None
         # Belt and braces for the rule above: a platform whose separator is
-        # not the one we checked still cannot resolve outside users/.
-        users_root = os.path.join(self.root, "users")
-        if os.path.commonpath([os.path.abspath(self.data), users_root]) != users_root:
+        # not the one we checked still cannot resolve outside the data root,
+        # and a person's workspace stays inside users/ while an organisation
+        # stays inside its own orgs/<org>/ directory.
+        data_abs = os.path.abspath(self.data)
+        if os.path.commonpath([data_abs, self.root]) != self.root:
             raise ValueError("invalid user %r: it leaves the data root" % (user,))
+        org_of_user = _org_of_workspace(self.user)
+        if org_of_user:
+            allowed = os.path.join(self.root, "orgs", org_of_user)
+        else:
+            allowed = os.path.join(self.root, "users")
+        if os.path.commonpath([data_abs, allowed]) != allowed:
+            raise ValueError("invalid user %r: it leaves its workspace root"
+                             % (user,))
         os.makedirs(self.data, exist_ok=True)
         try:
             os.chmod(self.data, 0o700)
