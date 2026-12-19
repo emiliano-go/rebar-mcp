@@ -684,7 +684,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
     def __init__(self, user="default", data=None, registry=None,
                  policy=None, hooks=(), on_turn_start=None,
                  on_turn_end=None, hooks_raise=True,
-                 cross_user_allowed=True, settings_root=None, org=None):
+                 cross_user_allowed=True, settings_root=None, org=None,
+                 actor=None):
         # registry: benches inject a generated registry (enterprise scale
         # tests); production passes None and loads tools_registry.json
         # multi-user: every user gets an isolated workspace under
@@ -695,6 +696,10 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # None = default open (workspace isolation is the boundary);
         # anything injected is wrapped fail-closed by SafePolicy.
         self.user = user_dir_name(user)
+        # The person behind this workspace, when it is not the workspace
+        # itself: an organisation's shared workspace is served on behalf of
+        # one member, and the ACL asks about that person, never the org id.
+        self.actor = str(actor) if actor else None
         # the root holds users/ and orgs/: keeping it addressable is what lets
         # the organisation layer live beside the workspaces it is shared by
         self.root = os.path.abspath(data or DATA)
@@ -873,7 +878,7 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
 
     def handle(self, text, files=None, on_event=None, hooks=None,
                on_turn_start=None, on_turn_end=None, hooks_raise=None,
-               session_id=None, on_token=None):
+               session_id=None, on_token=None, actor=None, space=None):
         """Run one turn and optionally tag it with decision provenance.
 
         Provenance is opt-in (REBAR_PROVENANCE=1) and never changes the
@@ -895,7 +900,19 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         # re-enters cleanly for a nested clause.
         with self._lock:
             prev_session = getattr(self, "session_id", None)
+            prev_actor = getattr(self, "actor", None)
+            prev_space = getattr(self, "_space", None)
             self.session_id = session_id
+            if actor:
+                self.actor = str(actor)
+            if space:
+                chosen = self.set_space(space)
+                if not chosen.get("ok"):
+                    self.actor = prev_actor
+                    self._space = prev_space
+                    return {"status": "abstain", "reason": "space_denied",
+                            "detail": chosen.get("error")
+                            or "you cannot write in that space"}
             stack = getattr(self, "_prov_stack", None)
             if stack is None:
                 stack = self._prov_stack = []
@@ -918,6 +935,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
             finally:
                 stack.pop()
                 self.session_id = prev_session
+                self.actor = prev_actor
+                self._space = prev_space
 
     def _remember_list(self, r):
         """Keep the last plain record list, so a later export can replay it.

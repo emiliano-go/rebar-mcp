@@ -624,7 +624,7 @@ class RoutinesMixin:
         rewrote a file nothing else read.
         """
         if getattr(self, "_jobs_cache", None) is None:
-            self._jobs_cache = self._load("jobs")
+            self._jobs_cache = self._load_raw("jobs")
             self._jobs_seen_ids = {j.get("id") for j in self._jobs_cache
                                     if isinstance(j, dict) and "schedule" in j}
         return self._jobs_cache
@@ -654,7 +654,7 @@ class RoutinesMixin:
         if getattr(self, "_jobs_cache", None) is None:
             self._jobs_get()
         try:
-            fresh = self._load("jobs")
+            fresh = self._load_raw("jobs")
         except Exception:
             fresh = []
         cache = self._jobs_cache or []

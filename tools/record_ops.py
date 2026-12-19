@@ -783,7 +783,7 @@ def _import(ctl, spec, ops):
                     "note": "nothing was written: repeat the call with "
                             "ops.confirm_token to import"})
     made, folded = [], []
-    held = {str(r.get("id")) for r in ctl._load(spec["name"])}
+    held = {str(r.get("id")) for r in ctl._load_raw(spec["name"])}
     for row in rows:
         got = ctl.do_create(spec["name"], dict(row))
         if str(got.get("id")) in held:

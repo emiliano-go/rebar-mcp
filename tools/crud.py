@@ -103,7 +103,7 @@ def _same_subject(left, right):
 class CrudMixin:
     def _next_id(self, tool):
         # never reuse an id: scan live records AND the journal, take max+1
-        records = self._load(tool)
+        records = self._load_raw(tool)
         prefix = self.tools[tool].get("id_prefix", "n")
         pat = re.compile(r"^%s(\d+)$" % re.escape(prefix))
         used = [int(m.group(1)) for r in records
@@ -166,7 +166,8 @@ class CrudMixin:
             raise ReadOnlyWrite(tool)
         self._authorize(tool, "create")
         self._last_create_duplicate = None
-        records = self._load(tool)
+        records = self._load_raw(tool)
+        visible = self._read(tool)
         nouns = fields.pop("_nouns", None)
         fields.pop("_persons", None)
         stated = fields.pop("_stated_since", None)
@@ -202,7 +203,9 @@ class CrudMixin:
             rec["stated_since"] = stated
         if (self.tools.get(tool) or {}).get("set_like") \
                 and name_field and rec.get(name_field):
-            folded = self._fold_set(tool, records, rec, name_field)
+            folded = self._fold_set(
+                tool, records, rec, name_field,
+                visible_ids={str(r.get("id")) for r in visible})
             if folded is not None:
                 return folded
         # A create whose fields are exactly a record already there is the
@@ -216,7 +219,7 @@ class CrudMixin:
         # said twice.
         ledger = tool in ("expenses", "payments")
         if not ledger:
-            duplicate = self._exact_duplicate(records, rec)
+            duplicate = self._exact_duplicate(visible, rec)
             if duplicate is not None:
                 self._last_create_duplicate = duplicate
                 self._remember(tool, duplicate)
@@ -275,7 +278,7 @@ class CrudMixin:
                     rec[field + "_id"] = row.get("id")
                     break
 
-    def _fold_set(self, tool, records, rec, name_field):
+    def _fold_set(self, tool, records, rec, name_field, visible_ids=None):
         """Fold a repeated subject into the record already there.
 
         A shopping list is a set: "add milk" said twice leaves one milk, not a
@@ -294,6 +297,8 @@ class CrudMixin:
         opens.
         """
         for r in records:
+            if visible_ids is not None and str(r.get("id")) not in visible_ids:
+                continue
             if not _same_subject(r.get(name_field), rec.get(name_field)):
                 continue
             # valid_from/stated_since are bookkeeping, not what the caller
@@ -372,7 +377,7 @@ class CrudMixin:
         # the person had changed two things instead of one
         changes = dict(changes or {})
         stated = changes.pop("_stated_since", None)
-        records = self._load(tool)
+        records = self._load_raw(tool)
         for r in records:
             if r["id"] == rec["id"]:
                 before = dict(r)
@@ -423,7 +428,7 @@ class CrudMixin:
         if getattr(self, "_read_only", False):
             raise ReadOnlyWrite(tool)
         self._authorize(tool, "delete")
-        records = self._load(tool)
+        records = self._load_raw(tool)
         gone = next((r for r in records if r["id"] == rec["id"]), None)
         kept = [r for r in records if r["id"] != rec["id"]]
         if gone is None or len(kept) == len(records):
@@ -470,7 +475,7 @@ class CrudMixin:
                     "tool": "undo", "action": "undo",
                     "detail": "no change of mine to undo in this session"}
         tool = entry["tool"]
-        records = self._load(tool)
+        records = self._load_raw(tool)
         cur = next((r for r in records if r.get("id") == entry["id"]), None)
         if entry["kind"] == "create":
             if cur is None:
@@ -833,7 +838,7 @@ class CrudMixin:
                 **({"valid_from": since} if since else {}))
             mid = r.get("id") if isinstance(r, dict) else None
             if mid:
-                records = self._load(tool)
+                records = self._load_raw(tool)
                 for x in records:
                     if x["id"] == rec["id"]:
                         x["totem_id"] = mid
@@ -907,7 +912,7 @@ class CrudMixin:
                                     reason="rebar superseded by %s" % mid)
                 except Exception as e:
                     sys.stderr.write("rebar totem close failed: %s\n" % e)
-            records = self._load(tool)
+                records = self._load_raw(tool)
             for x in records:
                 if x["id"] == rec["id"]:
                     x["totem_id"] = mid

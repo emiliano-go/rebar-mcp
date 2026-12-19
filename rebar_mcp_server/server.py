@@ -429,6 +429,7 @@ def _controller(cfg):
         # re-checked against membership on every read. Absent means the
         # workspace principal (or the legacy env binding) decides.
         org=cfg.get("org"),
+        actor=cfg.get("actor"),
     )
 
 
@@ -654,9 +655,17 @@ _METHOD_ALLOW = frozenset({
     "org_sync", "org_sync_outbox", "org_sync_ack", "org_sync_merge",
     "org_sync_conflicts", "org_sync_resolve", "org_sync_configure",
     "org_sync_reconcile",
+    # Spaces and record ACLs (Phase 2 of the org plane). Each method checks
+    # the caller's own access; being reachable is not being authorised.
+    "space_create", "space_list", "space_get", "space_member_add",
+    "space_member_remove", "space_delete", "set_space", "active_space",
+    "relation_add", "relation_remove", "relation_list", "access_check",
+    "record_acl", "share_record", "unshare_record", "acl_report",
+    "acl_migrate",
 })
 _ATTR_ALLOW = frozenset({
     "tools", "user", "data", "docs", "plan", "registry",
+    "actor",
     "last_route_info", "learned_repairs", "REPAIR_LIMIT", "JOIN_STOP",
     "DOCS_MAX_FILES", "JOBS_MAX_PER_USER",
 }) | _METHOD_ALLOW
@@ -761,6 +770,67 @@ def tool_chart(args):
     return _result(chart_tool.chart_for(ctl, args))
 
 
+def tool_acl(args):
+    """One space/ACL action on the session's controller.
+
+    The controller owns every permission check (core_py.space_acl); this
+    handler only maps the tool's flat fields onto the method that implements
+    the action, so the MCP tool, the HTTP org route and ModelAPI share one
+    behaviour.
+    """
+    ctl = _session_arg(args)
+    action = str(args.get("action") or "")
+    if action == "spaces":
+        return _result(ctl.space_list(org=args.get("org")))
+    if action == "get":
+        return _result(ctl.space_get(args.get("space")))
+    if action == "create":
+        return _result(ctl.space_create(args.get("kind"), args.get("name"),
+                                        parent=args.get("parent"),
+                                        org=args.get("org")))
+    if action == "member_add":
+        return _result(ctl.space_member_add(args.get("space"),
+                                            args.get("user"),
+                                            role=args.get("role") or "reader"))
+    if action == "member_remove":
+        return _result(ctl.space_member_remove(args.get("space"),
+                                               args.get("user")))
+    if action == "delete":
+        return _result(ctl.space_delete(args.get("space")))
+    if action == "set_space":
+        return _result(ctl.set_space(args.get("space")))
+    if action == "relations":
+        return _result(ctl.relation_list(args.get("object")
+                                         or args.get("space")))
+    if action == "relation_add":
+        return _result(ctl.relation_add(args.get("object"),
+                                        args.get("relation"),
+                                        args.get("subject")))
+    if action == "relation_remove":
+        return _result(ctl.relation_remove(args.get("object"),
+                                           args.get("relation"),
+                                           args.get("subject")))
+    if action == "check":
+        return _result(ctl.access_check(args.get("principal"),
+                                        args.get("object"),
+                                        args.get("relation")))
+    if action == "record":
+        return _result(ctl.record_acl(args.get("tool"), args.get("record")))
+    if action == "share":
+        return _result(ctl.share_record(args.get("tool"), args.get("record"),
+                                        args.get("principal"),
+                                        role=args.get("role") or "reader"))
+    if action == "unshare":
+        return _result(ctl.unshare_record(args.get("tool"),
+                                          args.get("record"),
+                                          args.get("principal")))
+    if action == "report":
+        return _result(ctl.acl_report())
+    if action == "migrate":
+        return _result(ctl.acl_migrate(write=bool(args.get("write"))))
+    raise ValueError("unknown ACL action %r" % action)
+
+
 def _args(raw):
     if raw is None:
         return ()
@@ -822,6 +892,10 @@ _ENGINE_TOOLS = [
                                            "{module, factory}")},
                 "caller_token": {"type": "string",
                                  "description": "the token this server was started with"},
+                "actor": {"type": "string",
+                          "description": ("the person behind the workspace "
+                                          "when it is an organisation's "
+                                          "shared one")},
             },
         },
     },
@@ -933,6 +1007,47 @@ _ENGINE_TOOLS = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False,
                         "idempotentHint": True, "openWorldHint": False},
     },
+    {
+        "name": "rebar_acl",
+        "description": (
+            "Spaces and record ACLs: list the spaces this principal can "
+            "read, create a team/project space, add or remove members, "
+            "share or unshare one record, inspect one record's ACL, check a "
+            "relation, or report/migrate the ACL index. Every action checks "
+            "the caller's own access; an organisation admin does not read "
+            "content by being an admin."),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "session": {"type": "string"},
+                "session_token": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": ["spaces", "get", "create", "member_add",
+                             "member_remove", "delete", "set_space",
+                             "relations", "relation_add", "relation_remove",
+                             "check", "record", "share", "unshare",
+                             "report", "migrate"]},
+                "space": {"type": "string"},
+                "kind": {"type": "string", "enum": ["team", "project"]},
+                "name": {"type": "string"},
+                "parent": {"type": "string"},
+                "org": {"type": "string"},
+                "user": {"type": "string"},
+                "role": {"type": "string"},
+                "principal": {"type": "string"},
+                "tool": {"type": "string"},
+                "record": {"type": "string"},
+                "object": {"type": "string"},
+                "relation": {"type": "string"},
+                "subject": {"type": "string"},
+                "write": {"type": "boolean"},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": False},
+    },
 ]
 
 _ENGINE_DISPATCH = {
@@ -944,6 +1059,7 @@ _ENGINE_DISPATCH = {
     "rebar_engine_class": tool_class,
     "rebar_list_tools": tool_list_tools,
     "rebar_chart": tool_chart,
+    "rebar_acl": tool_acl,
 }
 
 # The workflow layer is opt-in as a tool as well as per mechanism: a
