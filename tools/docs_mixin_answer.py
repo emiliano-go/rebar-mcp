@@ -796,6 +796,25 @@ class DocsAnswerMixin:
                     if not any(_shares(w) for w in _sw):
                         status = "abstain"
                         value, span = "no subject match", None
+        # Fused-answer policy (organ/fused_answer.py in the rebar checkout):
+        # the answer is checked against the archive's typed ledger fields and
+        # the cited span before it leaves the server. It can refuse an answer
+        # whose shape the question did not ask for, or render the grounded
+        # value canonically; it never looks one up. A no-op unless
+        # REBAR_FUSION_ANSWER enables it, so the default path is unchanged.
+        _fused_trace = None
+        try:
+            from organ import fused_answer as _fused_answer
+            _span_text = ""
+            if isinstance(span, (tuple, list)) and span:
+                _span_text = str(span[0] or "")
+            _decision = _fused_answer.decide(
+                q, status, value if status == "answer" else "",
+                self.docs, span_text=_span_text, user=self.user)
+            status, value = _decision.status, _decision.value
+            _fused_trace = _decision.trace or None
+        except Exception as _why:
+            sys.stderr.write("rebar fused answer failed: %s\n" % _why)
         if status == "abstain" and not memory_only and "code" in q.lower():
             # A code question reaches this layer only because no record tool
             # matched it, and the archive is prose: quoting a manual passage
@@ -905,6 +924,8 @@ class DocsAnswerMixin:
         out = {"status": "done" if status == "answer" else "conflict",
                "tool": "docs", "action": "query", "value": value,
                "source": src}
+        if _fused_trace:
+            out["fused_answer"] = _fused_trace
         # exact retrieved passage(s) behind the citation: the organ hit keeps
         # doc_id/version/start/end/section and the section text, so a verifier
         # reads the real source instead of reconstructing it from the folder.
