@@ -396,7 +396,8 @@ def tool_code(args):
         if previous is not None:
             previous.close()
         session = _code.CodeSession(real,
-                                    policy=args.get("policy") or "confirm")
+                                    policy=args.get("policy") or "confirm",
+                                    extra_roots=allowed)
         ctl._code_session = session
         return session.status()
     session = getattr(ctl, "_code_session", None)
@@ -418,7 +419,8 @@ def tool_code(args):
         return session.diff(args.get("change"))
     if action == "apply":
         return session.stage_patch(patch=args.get("patch"),
-                                   edits=args.get("edits"))
+                                   edits=args.get("edits"),
+                                   search_replace=args.get("search_replace"))
     if action == "approve":
         return session.approve(args.get("change"))
     if action == "commit":
@@ -426,7 +428,36 @@ def tool_code(args):
                               args.get("approval_token"))
     if action == "rollback":
         return session.rollback(args.get("change"),
-                                all_changes=bool(args.get("all")))
+                                all_changes=bool(args.get("all")),
+                                checkpoint=args.get("checkpoint"))
+    if action == "checkpoint":
+        return session.checkpoint(args.get("name"))
+    if action == "history":
+        return session.history()
+    if action == "git":
+        fields = ("ref", "staged", "stat", "path", "limit", "branch_action",
+                  "name", "start", "end", "worktree_action", "branch",
+                  "stash_action", "message", "index", "paths", "all",
+                  "no_verify", "abort", "no_commit", "bisect_action",
+                  "tag_action", "force")
+        return session.git(args.get("sub"),
+                           **{k: args[k] for k in fields if k in args})
+    if action == "rename":
+        return session.rename_file(args.get("path"), args.get("to"),
+                                   bool(args.get("update_imports", True)))
+    if action == "rename_symbol":
+        return session.rename_symbol(args.get("old"), args.get("new"),
+                                     args.get("scope") or "*.py",
+                                     bool(args.get("dry_run")))
+    if action == "apply_review":
+        return session.apply_review(args.get("path"), args.get("line"),
+                                    args.get("end_line"),
+                                    args.get("body") or "",
+                                    args.get("replacement"))
+    if action == "import_patch":
+        return session.import_patch(args.get("path"))
+    if action == "export_patch":
+        return session.export_patch(args.get("path"), args.get("change"))
     if action == "test":
         return session.run_tests(args.get("runner") or "pytest",
                                  args.get("target") or "",
@@ -664,13 +695,22 @@ _ENGINE_TOOLS = [
             "Fix code in one repository root. open starts a session over "
             "root (default: this workspace) with policy auto, confirm or "
             "deny; read, search and context inspect files (context adds the "
-            "enclosing function); apply stages a unified diff (patch) or "
-            "exact old/new edits atomically and returns the diff; approve "
-            "hands out the token commit requires (a harness can route "
-            "approve to a person); test runs pytest or unittest and returns "
-            "parsed failures with file:line; rollback restores the exact "
-            "pre-image of one change or all of them; close ends the session. "
-            "Nothing runs through a shell."),
+            "enclosing function); apply stages a unified diff (patch), exact "
+            "old/new edits (also create/delete/rename ops) or SEARCH/REPLACE "
+            "blocks atomically and returns the diff; approve hands out the "
+            "token commit requires (a harness can route approve to a "
+            "person); test runs pytest or unittest and returns parsed "
+            "failures with file:line; rollback restores the exact pre-image "
+            "of one change, all of them, or every change after a checkpoint; "
+            "checkpoint names the current point and history lists every "
+            "change; git runs bounded local git operations (status, diff, "
+            "log, show, blame, branch, worktree, stash, add, commit, merge, "
+            "bisect, hooks, remote, tag, rev) with no push or fetch; rename "
+            "moves a file and updates Python imports, rename_symbol renames "
+            "an identifier across files, apply_review applies a review "
+            "comment's suggestion, import_patch/export_patch read and write "
+            "patch files; close ends the session. No free-form git args and "
+            "nothing runs through a shell."),
         "inputSchema": {
             "type": "object",
             "required": ["action"],
@@ -681,7 +721,10 @@ _ENGINE_TOOLS = [
                     "type": "string",
                     "enum": ["open", "status", "read", "search", "context",
                              "diff", "apply", "approve", "commit",
-                             "rollback", "test", "close"]},
+                             "rollback", "checkpoint", "history", "git",
+                             "rename", "rename_symbol", "apply_review",
+                             "import_patch", "export_patch", "test",
+                             "close"]},
                 "root": {"type": "string",
                          "description": "open: repository root (default: "
                                         "this session's data root)"},
@@ -705,13 +748,100 @@ _ENGINE_TOOLS = [
                 "patch": {"type": "string",
                           "description": "apply: a unified diff"},
                 "edits": {"type": "array", "items": {"type": "object"},
-                          "description": "apply: [{path, old, new}, ...]"},
+                          "description": "apply: [{path, old, new}, ...] or "
+                                         "{op: create|delete|rename, path, "
+                                         "content|to}, chained in one change"},
+                "search_replace": {
+                    "type": "string",
+                    "description": "apply: SEARCH/REPLACE blocks (path line, "
+                                   "<<<<<<< SEARCH, =======, >>>>>>> REPLACE)"},
                 "change": {"type": "string",
                            "description": "a change id from apply"},
                 "approval_token": {"type": "string",
                                    "description": "commit: the token approve returned"},
                 "all": {"type": "boolean",
-                        "description": "rollback: every applied change"},
+                        "description": "rollback: every applied change; "
+                                       "git add/commit: include every path"},
+                "checkpoint": {"type": "string",
+                               "description": "rollback: undo every change "
+                                              "after this checkpoint"},
+                "name": {"type": "string",
+                         "description": "checkpoint: its name; git "
+                                        "branch/tag: the branch or tag"},
+                "sub": {"type": "string",
+                        "description": "git: the operation",
+                        "enum": ["status", "diff", "log", "show", "blame",
+                                 "branch", "worktree", "stash", "add",
+                                 "commit", "merge", "bisect", "hooks",
+                                 "remote", "tag", "rev"]},
+                "ref": {"type": "string",
+                        "description": "git: a commit-ish, branch or tag"},
+                "staged": {"type": "boolean",
+                           "description": "git diff: the index, not the "
+                                          "working tree"},
+                "stat": {"type": "boolean",
+                         "description": "git diff/show: a stat summary"},
+                "limit": {"type": "number",
+                          "description": "git log: how many commits (1-200)"},
+                "branch_action": {"type": "string",
+                                  "enum": ["list", "create", "switch",
+                                           "delete"]},
+                "worktree_action": {"type": "string",
+                                    "enum": ["list", "add", "remove",
+                                             "prune"]},
+                "stash_action": {"type": "string",
+                                 "enum": ["list", "push", "pop", "apply",
+                                          "show"]},
+                "bisect_action": {"type": "string",
+                                  "enum": ["start", "good", "bad", "reset",
+                                           "log"]},
+                "tag_action": {"type": "string",
+                               "enum": ["list", "create", "delete"]},
+                "branch": {"type": "string",
+                           "description": "git worktree add: the branch to "
+                                          "check out"},
+                "message": {"type": "string",
+                            "description": "git commit/stash: the message"},
+                "index": {"type": "number",
+                          "description": "git stash: which entry (default 0)"},
+                "paths": {"type": "array", "items": {"type": "string"},
+                          "description": "git add/commit: the paths"},
+                "no_verify": {"type": "boolean",
+                              "description": "git commit: skip the hooks"},
+                "abort": {"type": "boolean",
+                          "description": "git merge: abort the merge in "
+                                         "progress"},
+                "no_commit": {"type": "boolean",
+                              "description": "git merge: leave the result "
+                                             "uncommitted"},
+                "force": {"type": "boolean",
+                          "description": "git: proceed even though this "
+                                         "session has applied changes"},
+                "to": {"type": "string",
+                       "description": "rename: the destination path"},
+                "update_imports": {"type": "boolean",
+                                   "description": "rename: rewrite python "
+                                                  "imports (default true)"},
+                "old": {"type": "string",
+                        "description": "rename_symbol: the identifier to "
+                                       "rename"},
+                "new": {"type": "string",
+                        "description": "rename_symbol: the new identifier"},
+                "scope": {"type": "string",
+                          "description": "rename_symbol: a glob (default "
+                                         "*.py)"},
+                "dry_run": {"type": "boolean",
+                            "description": "rename_symbol: preview only"},
+                "body": {"type": "string",
+                         "description": "apply_review: the review comment; "
+                                        "its suggestion block is applied"},
+                "replacement": {"type": "string",
+                                "description": "apply_review: the new lines, "
+                                               "when the comment has no "
+                                               "suggestion block"},
+                "end_line": {"type": "number",
+                             "description": "apply_review: last line of the "
+                                            "range"},
                 "runner": {"type": "string",
                            "enum": ["pytest", "unittest", "python"]},
                 "target": {"type": "string"},

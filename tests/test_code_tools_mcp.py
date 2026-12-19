@@ -135,6 +135,21 @@ gate("rollback restores the pre-image",
 run = m.tool("rebar_code", action="test", session=sid)
 gate("the original failure is back", run.get("exit_code") != 0,
      run.get("summary"))
+subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+git = m.tool("rebar_code", action="git", sub="status", session=sid)
+gate("git status is served through the tool", git.get("sub") == "status"
+     and git.get("ok"), git.get("branch"))
+sr = m.tool("rebar_code", action="apply", session=sid, search_replace=(
+    "pkg/math.py\n<<<<<<< SEARCH\n    return a - b\n=======\n"
+    "    return a + b\n>>>>>>> REPLACE\n"))
+gate("SEARCH/REPLACE applies through the tool", sr.get("status") == "applied",
+     sr.get("diff"))
+run = m.tool("rebar_code", action="test", session=sid)
+gate("the SEARCH/REPLACE fix passes", run.get("ok"), run.get("summary"))
+rolled = m.tool("rebar_code", action="rollback", session=sid)
+gate("the SEARCH/REPLACE change rolls back",
+     open(os.path.join(repo, "pkg", "math.py")).read()
+     == "def add(a, b):\n    return a - b\n", rolled.get("status"))
 closed = m.tool("rebar_code", action="close", session=sid)
 gate("close ends the code session", "root" in closed, closed)
 m.tool("rebar_close_session", session=sid)
