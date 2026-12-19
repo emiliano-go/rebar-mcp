@@ -17,6 +17,8 @@ One data root holds every person and every organisation:
     <root>/orgs/<org>/usage.json    turn counters for quota enforcement
     <root>/audit-anchors/<org>.jsonl   audit head checkpoints (outside orgs/)
     <root>/keys/                   machine keys, 0600 in a 0700 directory
+    <root>/orgs/<org>/budget.db     durable reserve/commit budget ledger
+    <root>/orgs/<org>/sync.db       offline outbox, epochs and ACL tombstones
 
 The organisation's shared workspace is an ordinary workspace principal named
 ``org-<org>``. That is what makes organisation scope real for every subsystem
@@ -1274,6 +1276,7 @@ class OrgStore:
                                 "invited_by": actor}
                 self._write_members(org, members)
                 self._audit(org, "member.add", actor, uid, {"role": role})
+                self._sync_local(org, "local_grant", uid, role)
                 return {"ok": True, "org": org, "member": uid, "role": role}
         except OrgError as exc:
             return exc.payload()
@@ -1292,14 +1295,16 @@ class OrgStore:
                 if uid not in members:
                     return OrgError("not_member",
                                     "%s is not a member" % uid).payload()
+                old_owner = None
                 if role == "owner":
                     if actor_role != "owner":
                         return OrgError("forbidden",
                                         "only the owner can transfer ownership"
                                         ).payload()
-                    old = self._member_role(members, doc.get("owner"))
-                    if old and isinstance(members.get(doc["owner"]), dict):
-                        members[doc["owner"]]["role"] = "admin"
+                    old_owner = doc.get("owner")
+                    old = self._member_role(members, old_owner)
+                    if old and isinstance(members.get(old_owner), dict):
+                        members[old_owner]["role"] = "admin"
                     doc["owner"] = uid
                     self._write_org(org, doc)
                 elif uid == doc.get("owner"):
@@ -1310,6 +1315,13 @@ class OrgStore:
                 self._write_members(org, members)
                 self._audit(org, "member.role", actor, uid,
                             {"role": role})
+                # Ownership is a document fact that stays local; the merge
+                # ACL carries the strongest non-owner role so a replica can
+                # never mint a second owner from an old operation.
+                if role == "owner" and old_owner and old_owner != uid:
+                    self._sync_local(org, "local_grant", old_owner, "admin")
+                self._sync_local(org, "local_grant", uid,
+                                 "admin" if role == "owner" else role)
                 return {"ok": True, "org": org, "member": uid, "role": role}
         except OrgError as exc:
             return exc.payload()
@@ -1338,6 +1350,7 @@ class OrgStore:
                 self._write_members(org, members)
                 self._audit(org, "member.remove", actor, uid,
                             {"role": target})
+                self._sync_local(org, "local_revoke", uid)
                 return {"ok": True, "org": org, "removed": uid}
         except OrgError as exc:
             return exc.payload()
@@ -1355,6 +1368,7 @@ class OrgStore:
                 members.pop(actor, None)
                 self._write_members(org, members)
                 self._audit(org, "member.leave", actor, actor, {})
+                self._sync_local(org, "local_revoke", actor)
                 return {"ok": True, "org": org, "left": actor}
         except OrgError as exc:
             return exc.payload()
@@ -1434,6 +1448,7 @@ class OrgStore:
                 hit["revoked"] = True
                 self._write_invites(org, invites)
                 self._audit(org, "invite.revoke", actor, invite, {})
+                self._sync_local(org, "local_invite_revoke", invite)
                 return {"ok": True, "org": org, "revoked": invite}
         except OrgError as exc:
             return exc.payload()
@@ -1510,6 +1525,8 @@ class OrgStore:
                     self._write_invites(name, invites)
                     self._audit(name, "invite.accept", actor, hit.get("id"),
                                 {"role": members[actor]["role"]})
+                    self._sync_local(name, "local_grant", actor,
+                                     members[actor]["role"])
                     return {"ok": True, "org": name, "user": actor,
                             "role": members[actor]["role"]}
             except OrgError as exc:
@@ -1553,6 +1570,7 @@ class OrgStore:
                                   "invited_by": None}
                 self._write_members(org, members)
                 self._audit(org, "member.join", actor, actor, {})
+                self._sync_local(org, "local_grant", actor, DEFAULT_ROLE)
                 return {"ok": True, "org": org, "user": actor,
                         "role": DEFAULT_ROLE}
         except OrgError as exc:
@@ -1873,6 +1891,26 @@ class OrgStore:
                     return OrgError(
                         "rate_limited", "organisation daily turn limit reached",
                         retry_after=3600).payload()
+                # The file counters above stay the compatibility record; the
+                # durable ledger is what makes the admission decision survive
+                # a crash and what carries per-member and per-unit budgets.
+                # It is checked before either counter is written, so the two
+                # can only disagree in the conservative direction.
+                from rebar_mcp_server import org_budget
+                budget = self._budget(org)
+                try:
+                    self._sync_budget_turn_limits(budget, org, limits)
+                    budget.spend(self._budget_scopes(org, actor), "turns", 1,
+                                 actor=actor)
+                except org_budget.BudgetExceeded as exc:
+                    return OrgError(
+                        "rate_limited", exc.message,
+                        retry_after=exc.extra.get("retry_after") or 1
+                    ).payload()
+                except Exception:  # noqa: BLE001 - the file counters above
+                    # already hold the same limit; an unreadable ledger must
+                    # not turn a valid turn into a 500.
+                    pass
                 minute["count"] = int(minute.get("count") or 0) + 1
                 day["count"] = int(day.get("count") or 0) + 1
                 usage.update({"version": 1, "minute": minute, "day": day,
@@ -2045,6 +2083,359 @@ class OrgStore:
                      "role": role, "legacy": legacy})
         out.update({"ok": True, "org": org, "role": role, "legacy": legacy})
         return out
+    # -- durable budgets ----------------------------------------------
+    def _budget(self, org):
+        from rebar_mcp_server import org_budget
+        return org_budget.BudgetStore(self._org_path(org, "budget.db"))
+
+    def _budget_scopes(self, org, actor):
+        from rebar_mcp_server import org_budget
+        return [org_budget.org_scope(org),
+                org_budget.member_scope(org, actor)]
+
+    def _sync_budget_turn_limits(self, budget, org, limits):
+        """Keep the ledger's turn limits equal to the document's quota."""
+        from rebar_mcp_server import org_budget
+        scope = org_budget.org_scope(org)
+        current = {row["period"]: row["limit_value"]
+                   for row in budget.limits(scope, "turns")}
+        for period, key in (("minute", "turns_per_min"),
+                            ("day", "turns_per_day")):
+            value = int(limits.get(key) or 0)
+            if current.get(period) != (value or None):
+                budget.set_limit(scope, "turns", period, value or None)
+
+    def budget(self, org, actor):
+        """Limits, spend and live holds for the organisation and its members.
+
+        A member sees the organisation's scopes and their own; only an admin
+        sees every member's spend.
+        """
+        try:
+            role = self._require(org, actor)
+            from rebar_mcp_server import org_budget
+            budget = self._budget(org)
+            full = budget.report()
+            if ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"]:
+                rows = full["rows"]
+            else:
+                allowed = {org_budget.org_scope(org),
+                           org_budget.member_scope(org, actor)}
+                rows = [row for row in full["rows"]
+                        if row["scope"] in allowed]
+            return {"ok": True, "org": org, "role": role, "rows": rows,
+                    "active_leases": full["active_leases"],
+                    "now": full["now"]}
+        except OrgError as exc:
+            return exc.payload()
+
+    def budget_member(self, org, actor, member):
+        """The same report narrowed to one member's scope.
+
+        A person may always read their own; another member's spend is an
+        admin view.
+        """
+        try:
+            role = self._require(org, actor)
+            if (str(member) != str(actor)
+                    and ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]):
+                return OrgError("forbidden",
+                                "only an admin may read another member's "
+                                "budget").payload()
+            from rebar_mcp_server import org_budget
+            out = self._budget(org).report(org_budget.member_scope(org,
+                                                                  member))
+            out.update({"org": org, "member": member})
+            return out
+        except OrgError as exc:
+            return exc.payload()
+
+    def budget_set(self, org, actor, limits, member=None):
+        """Set limits for one unit: ``{unit: {period: value}}`` or ``{unit: n}``.
+
+        ``turns`` on the organisation scope is mirrored into the document's
+        legacy quota, so the old counter path and the ledger never disagree
+        about the same budget.
+        """
+        if not isinstance(limits, dict) or not limits:
+            return OrgError("invalid_budget",
+                            "limits must be a non-empty object").payload()
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                from rebar_mcp_server import org_budget
+                if member is not None:
+                    member = str(member)
+                    if member not in self._read_members(org):
+                        return OrgError("not_member",
+                                        "%s is not a member" % member).payload()
+                prepared = []
+                for unit, spec in limits.items():
+                    entries = (spec if isinstance(spec, dict)
+                               else {org_budget.DEFAULT_PERIOD: spec})
+                    for period, value in entries.items():
+                        period = str(period)
+                        if period not in org_budget.BUDGET_PERIODS:
+                            return OrgError(
+                                "invalid_budget",
+                                "period must be one of %s"
+                                % ", ".join(org_budget.BUDGET_PERIODS)
+                            ).payload()
+                        if value is not None:
+                            try:
+                                value = int(value)
+                            except (TypeError, ValueError):
+                                return OrgError(
+                                    "invalid_budget",
+                                    "%s.%s must be a whole number"
+                                    % (unit, period)).payload()
+                            if value < 0 or value > 10 ** 12:
+                                return OrgError("invalid_budget",
+                                                "%s.%s is out of range"
+                                                % (unit, period)).payload()
+                        prepared.append((str(unit), period, value))
+                scope = (org_budget.member_scope(org, member) if member
+                         else org_budget.org_scope(org))
+                budget = self._budget(org)
+                for unit, period, value in prepared:
+                    # The organisation contract reads a turn limit of zero
+                    # as "unlimited"; the general ledger reads zero as "none".
+                    if unit == "turns" and value == 0:
+                        value = None
+                    budget.set_limit(scope, unit, period, value)
+                if member is None and "turns" in limits:
+                    spec = limits["turns"]
+                    spec = spec if isinstance(spec, dict) else {"total": spec}
+                    quota = dict(doc.get("quota") or {})
+                    for period, key in (("minute", "turns_per_min"),
+                                        ("day", "turns_per_day")):
+                        if period in spec:
+                            quota[key] = int(spec[period] or 0)
+                    doc["quota"] = quota
+                    self._write_org(org, doc)
+                self._audit(org, "budget.set", actor,
+                            member or org, {"changed": [
+                                "%s.%s=%s" % row for row in prepared]})
+                return {"ok": True, "org": org, "scope": scope,
+                        "changed": ["%s.%s" % (u, p) for u, p, _ in prepared],
+                        "budget": budget.report(scope)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def budget_reserve(self, org, actor, unit, amount=1, lease_seconds=60,
+                       request_id=None):
+        """Hold budget before doing the work; commit or release afterwards."""
+        try:
+            self._require(org, actor, "member")
+            out = self._budget(org).reserve(
+                self._budget_scopes(org, actor), unit, amount=amount,
+                lease_seconds=lease_seconds, actor=actor,
+                request_id=request_id)
+            out["org"] = org
+            return out
+        except OrgError as exc:
+            return exc.payload()
+        except Exception as exc:  # noqa: BLE001 - a ledger refusal is data
+            return _budget_payload(exc)
+
+    def budget_commit(self, org, actor, lease, amount=None):
+        """Turn a hold into spend; the amount can never exceed the hold."""
+        try:
+            self._require(org, actor, "member")
+            out = self._budget(org).commit(lease, amount=amount, actor=actor)
+            out["org"] = org
+            return out
+        except OrgError as exc:
+            return exc.payload()
+        except Exception as exc:  # noqa: BLE001
+            return _budget_payload(exc)
+
+    def budget_release(self, org, actor, lease, reason=None):
+        """Give a hold back unspent (a failed or cancelled unit of work)."""
+        try:
+            self._require(org, actor, "member")
+            out = self._budget(org).release(lease, reason=reason, actor=actor)
+            out["org"] = org
+            return out
+        except OrgError as exc:
+            return exc.payload()
+        except Exception as exc:  # noqa: BLE001
+            return _budget_payload(exc)
+
+    # -- offline outbox and merge -------------------------------------
+    def _sync(self, org):
+        from rebar_mcp_server import org_sync
+        return org_sync.OrgSyncStore(self._org_path(org, "sync.db"),
+                                     origin="local")
+
+    def _sync_local(self, org, action, *args):
+        """Mirror a local membership change into the outbox.
+
+        The outbox is a sidecar: a broken sync database is reported in the
+        audit trail but never turns a successful membership change into a
+        failure. The ACL itself is still repaired by ``sync_reconcile``.
+        """
+        try:
+            return getattr(self._sync(org), action)(*args)
+        except Exception as exc:  # noqa: BLE001 - sidecar
+            try:
+                self._audit(org, "sync.error", "system", action,
+                            {"error": str(exc)[:200]})
+            except Exception:  # noqa: BLE001 - audit is best effort here
+                pass
+            return None
+
+    def sync(self, org, actor):
+        """This replica's outbox, epoch and ACL state."""
+        try:
+            self._require(org, actor)
+            store = self._sync(org)
+            out = store.report()
+            out.update({"org": org, "acl": store.acl_snapshot(),
+                        "invite_tombstones": store.invite_tombstones()})
+            return out
+        except OrgError as exc:
+            return exc.payload()
+
+    def sync_outbox(self, org, actor, state=None, limit=200):
+        """Operations waiting to reach another replica (admin only)."""
+        try:
+            self._require(org, actor, "admin")
+            return {"ok": True, "org": org,
+                    **self._sync(org).outbox(state=state, limit=limit)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def sync_ack(self, org, actor, op_ids):
+        """Mark delivered operations as acknowledged."""
+        if isinstance(op_ids, str):
+            op_ids = [op_ids]
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                out = self._sync(org).ack(op_ids)
+                self._audit(org, "sync.ack", actor, org,
+                            {"acked": out.get("acked")})
+                return {"ok": True, "org": org, **out}
+        except OrgError as exc:
+            return exc.payload()
+
+    def sync_merge(self, org, actor, ops):
+        """Merge operations from another replica into this one.
+
+        The ACL merge rules (epoch, tombstone, origin) decide first, then the
+        winning rows are written to the ordinary members and invites
+        documents. A rejected operation is kept in the conflict inbox with
+        its reason; it is never silently dropped.
+        """
+        if not isinstance(ops, list):
+            return OrgError("invalid_sync",
+                            "ops must be a list of operations").payload()
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                members = self._read_members_for_write(org)
+                invites = self._read_invites_for_write(org)
+                store = self._sync(org)
+                protected = [doc["owner"]] if doc.get("owner") else []
+                # Ownership is transferred locally, never by a merged op:
+                # rewrite the role before the merge so the ACL state itself
+                # stays owner-free, then report the rewrite as a conflict.
+                prepared = [dict(op) if isinstance(op, dict) else op
+                            for op in ops]
+                owner_ops = []
+                for op in prepared:
+                    if (isinstance(op, dict) and op.get("kind") == "grant"
+                            and str(op.get("role")) == "owner"):
+                        op["role"] = "admin"
+                        owner_ops.append(str(op.get("op_id") or ""))
+                results = store.merge(prepared, protected=protected)
+                for op_id in owner_ops:
+                    store.note_conflict(op_id,
+                                        "owner_role_needs_local_transfer")
+                changed_members = changed_invites = False
+                for row in results["applied"]:
+                    subject = row["subject"]
+                    if row["kind"] == "grant":
+                        role = row["role"] or DEFAULT_ROLE
+                        members[subject] = {"role": role, "joined": _now(),
+                                            "invited_by": "sync"}
+                        changed_members = True
+                    elif row["kind"] == "revoke":
+                        if members.pop(subject, None) is not None:
+                            changed_members = True
+                    elif row["kind"] == "invite_revoke":
+                        hit = invites.get(subject)
+                        if isinstance(hit, dict) and not hit.get("revoked"):
+                            hit["revoked"] = True
+                            changed_invites = True
+                if changed_members:
+                    self._write_members(org, members)
+                if changed_invites:
+                    self._write_invites(org, invites)
+                self._audit(org, "sync.merge", actor, org, {
+                    "applied": len(results["applied"]),
+                    "conflicts": len(results["conflicts"]),
+                    "duplicates": results["duplicates"]})
+                return {"ok": True, "org": org, "members": len(members),
+                        **results}
+        except OrgError as exc:
+            return exc.payload()
+
+    def sync_conflicts(self, org, actor, include_resolved=False):
+        try:
+            self._require(org, actor, "admin")
+            return {"ok": True, "org": org,
+                    "conflicts": self._sync(org).conflict_rows(
+                        include_resolved=include_resolved)}
+        except OrgError as exc:
+            return exc.payload()
+
+    def sync_resolve(self, org, actor, conflict):
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                out = self._sync(org).resolve_conflict(conflict)
+                self._audit(org, "sync.resolve", actor, conflict, out)
+                return {"ok": True, "org": org, **out}
+        except OrgError as exc:
+            return exc.payload()
+
+    def sync_configure(self, org, actor, origin=None, epoch=None):
+        """Name the tenant's home region and/or raise the revocation floor."""
+        try:
+            with _file_lock(self._lock_path(org)):
+                doc = self._read_org(org)
+                self._require(org, actor, "admin", doc=doc)
+                out = self._sync(org).configure(origin=origin, epoch=epoch)
+                if origin is not None:
+                    doc["home_region"] = out["origin"]
+                    self._write_org(org, doc)
+                self._audit(org, "sync.configure", actor, org,
+                            {"origin": origin, "epoch": epoch})
+                return {"ok": True, "org": org, **out}
+        except OrgError as exc:
+            return exc.payload()
+        except Exception as exc:  # noqa: BLE001
+            return OrgError("sync_error", str(exc)).payload()
+
+    def sync_reconcile(self, org, actor):
+        """Repair members.json from the ACL state after an interrupted merge."""
+        try:
+            with _file_lock(self._lock_path(org)):
+                self._require(org, actor, "admin")
+                members = self._read_members_for_write(org)
+                fixed = self._sync(org).reconcile(members)
+                if fixed != members:
+                    self._write_members(org, fixed)
+                    self._audit(org, "sync.reconcile", actor, org,
+                                {"members": len(fixed)})
+                return {"ok": True, "org": org, "members": len(fixed),
+                        "changed": fixed != members}
+        except OrgError as exc:
+            return exc.payload()
 
 
 class ProfileStore:
@@ -2182,6 +2573,14 @@ def _public_org(doc):
 
 def _valid_email(value):
     return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", str(value or "")))
+
+
+def _budget_payload(exc):
+    """A budget refusal as the same JSON-ready dict every org method returns."""
+    payload = getattr(exc, "payload", None)
+    if callable(payload):
+        return payload()
+    return OrgError("budget_error", str(exc)).payload()
 
 
 def platform_admin_users(root=None):

@@ -182,3 +182,68 @@ class OrgsMixin:
     def org_learning_migrate(self, org):
         """Backfill the versioned layer from legacy files (admin)."""
         return self._org_store().learning_migrate(org, self.user)
+    # -- durable budgets and the offline outbox ------------------------
+    def org_budget(self, org):
+        """Limits, spend and live holds for the organisation's budgets."""
+        return self._org_store().budget(org, self.user)
+
+    def org_budget_member(self, org, member):
+        """The same budget report for one member's scope."""
+        return self._org_store().budget_member(org, self.user, member)
+
+    def org_budget_set(self, org, limits, member=None):
+        """Admin: set ``{unit: {period: limit}}`` for the org or one member."""
+        return self._org_store().budget_set(org, self.user, limits,
+                                            member=member)
+
+    def org_budget_reserve(self, org, unit, amount=1, lease_seconds=60,
+                           request_id=None):
+        """Hold budget for a unit of work; commit or release it afterwards."""
+        return self._org_store().budget_reserve(
+            org, self.user, unit, amount=amount, lease_seconds=lease_seconds,
+            request_id=request_id)
+
+    def org_budget_commit(self, org, lease, amount=None):
+        """Turn a hold into spend (never more than was reserved)."""
+        return self._org_store().budget_commit(org, self.user, lease,
+                                               amount=amount)
+
+    def org_budget_release(self, org, lease, reason=None):
+        """Give a hold back without spending it."""
+        return self._org_store().budget_release(org, self.user, lease,
+                                                reason=reason)
+
+    def org_sync(self, org):
+        """This replica's outbox, epoch and ACL state."""
+        return self._org_store().sync(org, self.user)
+
+    def org_sync_outbox(self, org, state=None, limit=200):
+        """Admin: operations waiting to reach another replica."""
+        return self._org_store().sync_outbox(org, self.user, state=state,
+                                             limit=limit)
+
+    def org_sync_ack(self, org, op_ids):
+        """Admin: mark delivered operations as acknowledged."""
+        return self._org_store().sync_ack(org, self.user, op_ids)
+
+    def org_sync_merge(self, org, ops):
+        """Admin: merge operations from another replica, no resurrection."""
+        return self._org_store().sync_merge(org, self.user, ops)
+
+    def org_sync_conflicts(self, org, include_resolved=False):
+        """Admin: operations the merge refused, with their reasons."""
+        return self._org_store().sync_conflicts(
+            org, self.user, include_resolved=include_resolved)
+
+    def org_sync_resolve(self, org, conflict):
+        """Admin: mark one merge conflict as reviewed."""
+        return self._org_store().sync_resolve(org, self.user, conflict)
+
+    def org_sync_configure(self, org, origin=None, epoch=None):
+        """Admin: name the tenant's home region, raise the revocation floor."""
+        return self._org_store().sync_configure(org, self.user, origin=origin,
+                                                epoch=epoch)
+
+    def org_sync_reconcile(self, org):
+        """Admin: repair members.json from the merged ACL state."""
+        return self._org_store().sync_reconcile(org, self.user)
