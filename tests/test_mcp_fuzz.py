@@ -154,8 +154,47 @@ def no_traceback(text):
     return "Traceback (most recent call last)" not in text
 
 
-def main():
+def _mcp():
     mcp = Mcp()
+    return mcp
+
+
+def _a_hard_kill_the_way_a_supervisor_or_an_oom(sid):
+
+    # ------------------------------------------------- H. kill and restart
+    mcp2 = Mcp()
+    try:
+        init2 = mcp2.initialize()
+        gate("H1 a killed server restarts cleanly",
+             isinstance(init2, dict) and (init2.get("result") or {}).get(
+                 "serverInfo"), init2)
+        rid, res = mcp2.request("tools/call", {"name": "rebar_handle",
+                                              "arguments": {
+                                                  "text": "hi",
+                                                  "session": sid}})
+        result = (res or {}).get("result") or {}
+        gate("H2 a session id from the old process is unknown after restart",
+             result.get("isError") is True, res)
+    finally:
+        mcp2.stop()
+
+    # ------------------------------------------------ I. invalid UTF-8 bytes
+    import select
+    proc = subprocess.Popen([sys.executable, "-m", "rebar_mcp_server.server"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=env, bufsize=0)
+    return proc, select
+
+
+def _i_invalid_utf_8_bytes():
+
+    print("\n%d passed, %d failed" % (PASS, FAIL))
+    if FAILED:
+        print("failed: %s" % ", ".join(FAILED))
+
+
+def main():
+    mcp = _mcp()
     try:
         init = mcp.initialize()
         gate("A0 initialize answers with the protocol version",
@@ -428,29 +467,7 @@ def main():
         if mcp.proc.poll() is None:
             mcp.proc.kill()
         mcp.stop()
-
-    # ------------------------------------------------- H. kill and restart
-    mcp2 = Mcp()
-    try:
-        init2 = mcp2.initialize()
-        gate("H1 a killed server restarts cleanly",
-             isinstance(init2, dict) and (init2.get("result") or {}).get(
-                 "serverInfo"), init2)
-        rid, res = mcp2.request("tools/call", {"name": "rebar_handle",
-                                              "arguments": {
-                                                  "text": "hi",
-                                                  "session": sid}})
-        result = (res or {}).get("result") or {}
-        gate("H2 a session id from the old process is unknown after restart",
-             result.get("isError") is True, res)
-    finally:
-        mcp2.stop()
-
-    # ------------------------------------------------ I. invalid UTF-8 bytes
-    import select
-    proc = subprocess.Popen([sys.executable, "-m", "rebar_mcp_server.server"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, env=env, bufsize=0)
+    proc, select = _a_hard_kill_the_way_a_supervisor_or_an_oom(sid)
     try:
         proc.stdin.write(b"\xff\n")
         proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
@@ -473,10 +490,7 @@ def main():
     finally:
         proc.kill()
         proc.wait(timeout=10)
-
-    print("\n%d passed, %d failed" % (PASS, FAIL))
-    if FAILED:
-        print("failed: %s" % ", ".join(FAILED))
+    _i_invalid_utf_8_bytes()
     return 1 if FAIL else 0
 
 
