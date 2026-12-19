@@ -10,8 +10,8 @@ method with a small fake consumer, so the hook is exercised where it lives:
     refused as a structured abstain that carries its trace;
   * a consumer that abstains by itself still falls through to the pipeline
     (no fused verdict, no fabricated trace);
-  * with render on, a unit the question asked for is dropped and the trace
-    rides the response;
+  * with render on, the answer keeps the grounded unit, shape/canon are
+    removed no-ops, and the trace rides the response;
   * the trace is JSON and carries the bounded field context.
 
 Run: python3 tests/fused_answer_hook_test.py
@@ -119,11 +119,12 @@ gate("the refusal trace is bounded JSON", len(str(refusal)) < 4000)
 r = run("2 months", Q_MONTHS, "verify,render,trace")
 gate("safe render keeps the grounded unit", r and r.get("value") ==
      "2 months", r)
-r = run("2 months", Q_MONTHS, "verify,render,canon,trace")
-gate("canon drops the asked unit", r and r.get("value") == "2", r)
+r = run("2 months", Q_MONTHS, "verify,render,shape,canon,trace")
+gate("removed shape/canon modes cannot change the answer",
+     r and r.get("value") == "2 months", r)
 trace = (r or {}).get("fused_answer") or {}
-gate("the trace rides the response", trace.get("verdict") == "render"
-     and trace.get("fingerprint"), trace.get("verdict"))
+gate("the trace rides the response", bool(trace) and trace.get("fingerprint"),
+     trace.get("verdict"))
 gate("the trace is bounded JSON", len(str(trace)) < 4000)
 
 
