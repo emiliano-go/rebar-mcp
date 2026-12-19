@@ -114,6 +114,10 @@ def infer_unit(rows, column, requested=None):
 def _mtext(value, cap=MAX_LABEL):
     text = str(value).replace("\r", " ").replace("\n", " ")
     text = text.replace('"', "'").replace("`", "'").strip()
+    text = re.sub(r"%%+", "%", text)   # %% starts a Mermaid comment
+    if text.endswith("\\"):
+        # a trailing backslash escapes the closing quote in Mermaid's lexer
+        text = text[:-1] + "/"
     if len(text) > cap:
         text = text[:cap - 1] + "…"
     return text or "?"
@@ -217,12 +221,41 @@ def render_xychart(labels, values, kind="bar", title=None, axis_title=None,
     return "\n".join(lines)
 
 
+def _plain(value):
+    """A float as plain decimal text (no exponent Mermaid cannot parse)."""
+    text = repr(float(value))
+    if "e" not in text and "E" not in text:
+        return text
+    mant, _e, exp = text.lower().partition("e")
+    exp = int(exp)
+    sign = ""
+    if mant.startswith("-"):
+        sign, mant = "-", mant[1:]
+    ip, _dot, fp = mant.partition(".")
+    digits = ip + fp
+    point = len(ip) + exp
+    if point <= 0:
+        out = "0." + "0" * (-point) + digits
+    elif point >= len(digits):
+        out = digits + "0" * (point - len(digits))
+    else:
+        out = digits[:point] + "." + digits[point:]
+    if "." in out:
+        out = out.rstrip("0").rstrip(".")
+    return sign + out
+
+
 def _num(value):
     if value is None:
         return "0"
     value = float(value)
+    if not math.isfinite(value) or value == 0:
+        return "0"
     if value.is_integer() and abs(value) < 1e15:
         return str(int(value))
+    if abs(value) < 1e-6:
+        # "%.6f" would print a real value as 0; keep it as plain decimals
+        return _plain(value)
     return ("%.6f" % value).rstrip("0").rstrip(".")
 
 
@@ -244,6 +277,12 @@ def render_pie(labels, values, title=None, unit=None):
     return "\n".join(lines)
 
 
+def _cell(value):
+    """One Markdown table cell: a pipe or a newline must not split the row."""
+    text = str(value).replace("\r", " ").replace("\n", "<br>")
+    return text.replace("|", "\\|")
+
+
 def render_table(labels, series, unit=None, title=None, style=None):
     """A Markdown table: the fallback that is always true."""
     names = [s["name"] for s in series]
@@ -252,12 +291,13 @@ def render_table(labels, series, unit=None, title=None, style=None):
     if title:
         lines.append("**%s**" % title)
         lines.append("")
-    lines.append("| " + " | ".join(head) + " |")
+    lines.append("| " + " | ".join(_cell(h) for h in head) + " |")
     lines.append("| --- |" + " ---: |" * len(names))
     for i, label in enumerate(labels):
-        cells = [label]
+        cells = [_cell(label)]
         for s in series:
-            cells.append(format_value(s["values"][i], unit, style=style))
+            cells.append(_cell(format_value(s["values"][i], unit,
+                                            style=style)))
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -297,9 +337,32 @@ def validate_mermaid(text):
     for line in content:
         if line.count('"') % 2:
             errors.append("unbalanced quote: %s" % line[:60])
-        if line.count("[") != line.count("]"):
+        if not _brackets_outside_quotes(line):
             errors.append("unbalanced brackets: %s" % line[:60])
     return errors
+
+
+def _brackets_outside_quotes(line):
+    """Brackets balance, ignoring anything inside a quoted label.
+
+    Mermaid reads ``["a[b"]`` as one quoted category: the bracket in the text
+    is data, not syntax, so counting it would reject a chart the renderer draws.
+    """
+    stack, quote = [], None
+    pairs = {"]": "[", ")": "(", "}": "{"}
+    for ch in line:
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch == '"':
+            quote = ch
+        elif ch in "[({":
+            stack.append(ch)
+        elif ch in "])}":
+            if not stack or stack[-1] != pairs[ch]:
+                return False
+            stack.pop()
+    return not stack and quote is None
 
 
 def _validate_xychart(lines):
@@ -330,8 +393,9 @@ def _validate_xychart(lines):
             elif body.startswith('"') and not body.endswith('"'):
                 errors.append("unclosed y-axis title")
         elif re.match(r"^(bar|line)\b", line):
-            kind, body = line.split(None, 1)
-            body = body.strip()
+            parts = line.split(None, 1)
+            kind = parts[0]
+            body = (parts[1] if len(parts) > 1 else "").strip()
             if not (body.startswith("[") and body.endswith("]")):
                 errors.append("%s series needs [values]" % kind)
                 continue
@@ -377,6 +441,8 @@ def _validate_pie(lines):
             continue
         if not m.group(1).strip():
             errors.append("a pie slice has an empty label")
+        if m.group(1).endswith("\\"):
+            errors.append("pie slice %r ends with a backslash" % m.group(1))
         value = float(m.group(2))
         if value < 0:
             errors.append("pie slice %r is negative" % m.group(1))
@@ -402,12 +468,21 @@ def _chart_options(chart):
                          % kind)
     precision = chart.get("precision")
     if precision is not None:
-        precision = max(0, min(6, int(precision)))
+        try:
+            precision = max(0, min(6, int(precision)))
+        except (TypeError, ValueError, OverflowError):
+            raise ChartError("precision must be a whole number")
+    limit = chart.get("limit")
+    if limit is not None:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError, OverflowError):
+            raise ChartError("chart limit must be a whole number")
     return {"type": kind, "title": chart.get("title"),
             "unit": chart.get("unit") or chart.get("currency"),
             "precision": precision,
             "data_labels": chart.get("data_labels", True) is not False,
-            "limit": chart.get("limit")}
+            "limit": limit}
 
 
 def _choose_type(agg, wanted):
@@ -554,9 +629,12 @@ def chart(source, aggregate_spec=None, chart_options=None, data_root=None,
         unit, style = "count", "count"
     if options.get("limit") and not agg_spec.get("limit"):
         # the caller asked the chart, not the aggregate, for a cap
-        plan["limit"] = max(1, int(options["limit"]))
-        agg = _sort_and_limit(agg, {**plan, "time": agg.get("bucket")},
-                              agg["notes"])
+        plan["limit"] = max(1, min(int(options["limit"]), MAX_POINTS))
+        limited = _sort_and_limit(agg, {**plan, "time": agg.get("bucket")},
+                                  agg["notes"])
+        # keep the aggregate's metadata (agg, value column, ...): the chart
+        # chooser still reads it after a limit is applied
+        agg = {**agg, **limited}
     built = build_chart(agg, options, unit, style)
     elapsed = (time.perf_counter() - started) * 1000.0
     notes = list(built["notes"])

@@ -83,12 +83,15 @@ def to_number(value):
             value = value.decode("utf-8")
         except UnicodeDecodeError:
             return None
-    text = str(value).strip()
+    text = str(value).strip().replace("\u2212", "-")
     if text.lower() in MISSING:
         return None
     neg = False
     if text.startswith("(") and text.endswith(")"):
         neg, text = True, text[1:-1].strip()
+    sign = ""
+    if text and text[0] in "+-":
+        sign, text = text[0], text[1:].strip()
     pct = text.endswith("%")
     if pct:
         text = text[:-1].strip()
@@ -98,6 +101,18 @@ def to_number(value):
                            "MXN", "CAD", "AUD", "CHF", "INR", "CNY", "UYU",
                            "PEN", "COP"):
         text = text[3:].strip()
+    if text and text[0] in "+-":              # "-$5" kept the sign inside
+        if sign:
+            return None
+        sign, text = text[0], text[1:].strip()
+    # Both separators present: the rightmost one is the decimal separator and
+    # the other groups thousands ("1,234.56" and "1.234,56" both read right).
+    if "." in text and "," in text:
+        decimal = "." if text.rfind(".") > text.rfind(",") else ","
+        grouping = "," if decimal == "." else "."
+        text = text.replace(grouping, "")
+        if decimal == ",":
+            text = text.replace(",", ".")
     text = text.replace(",", "").replace("_", "").replace(" ", "")
     if not text or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?",
                                     text):
@@ -108,7 +123,7 @@ def to_number(value):
         return None
     if not math.isfinite(out):
         return None
-    return -out if neg else out
+    return -out if (neg or sign == "-") else out
 
 
 _DATE_RES = (
@@ -211,6 +226,18 @@ def _style(unit):
     return "number"
 
 
+def _keep_nonzero(text, value, suffix=""):
+    """Never show a real value as zero: fall back to significant digits."""
+    if not value:
+        return text
+    body = text[:-len(suffix)] if suffix and text.endswith(suffix) else text
+    try:
+        shown = float(body.replace(",", ""))
+    except ValueError:
+        return text
+    return text if shown else ("%.6g" % value) + suffix
+
+
 def format_value(value, unit=None, precision=None, style=None):
     """One number, formatted once, for every place it appears."""
     if value is None:
@@ -221,21 +248,28 @@ def format_value(value, unit=None, precision=None, style=None):
         return str(value)
     if not math.isfinite(value):
         return "-"
+    if value == 0:
+        value = 0.0                      # -0.0 is not a different quantity
     style = style or _style(unit)
     if style == "percent":
         p = 1 if precision is None else int(precision)
-        return ("%." + str(p) + "f%%") % value
+        return _keep_nonzero(("%." + str(p) + "f%%") % value, value, "%")
     if style == "money":
         p = 2 if precision is None else int(precision)
-        return ("{:,.%df}" % p).format(value)
+        return _keep_nonzero(("{:,.%df}" % p).format(value), value)
     if style == "count":
-        return "{:,.0f}".format(value)
+        if value.is_integer():
+            return _keep_nonzero("{:,.0f}".format(value), value)
+        p = 2 if precision is None else int(precision)
+        return _keep_nonzero(("{:,.%df}" % p).format(value), value)
     p = precision
     if p is None:
-        p = 0 if float(value).is_integer() else 2
+        if value and abs(value) < 1e-4:
+            return "%.6g" % value
+        p = 0 if value.is_integer() else 2
     text = ("{:,.%df}" % int(p)).format(value)
     if precision is None and "." in text:
-        text = text.rstrip("0").rstrip(".")
+        text = _keep_nonzero(text.rstrip("0").rstrip("."), value)
     return text
 
 
@@ -257,16 +291,25 @@ def _nice_max(value):
 
 def parse_csv(text, delimiter=None):
     """Header row + typed cells from CSV/TSV text (delimiter sniffed)."""
+    if not isinstance(text, str):
+        raise ChartError("CSV data must be text")
     text = text.lstrip("\ufeff")
     if delimiter is None:
         first = text.splitlines()[0] if text.splitlines() else ""
         counts = {d: first.count(d) for d in (",", ";", "\t", "|")}
         delimiter = max(counts, key=counts.get) if max(counts.values()) else ","
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    rows = [r for r in reader if any(str(c).strip() for c in r)]
+    try:
+        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+        rows = [r for r in reader if any(str(c).strip() for c in r)]
+    except csv.Error as exc:
+        # a pasted cell over the field limit is bad data, not a server error
+        raise ChartError("CSV does not parse: %s" % exc)
     if not rows:
         return {"columns": [], "rows": []}
     header = [str(h).strip() or "col%d" % i for i, h in enumerate(rows[0])]
+    if len(header) > MAX_COLUMNS:
+        raise ChartError("dataset has %d columns (max %d)"
+                         % (len(header), MAX_COLUMNS))
     seen = {}
     for i, name in enumerate(header):
         if name in seen:
@@ -276,6 +319,8 @@ def parse_csv(text, delimiter=None):
             seen[name] = 1
     out = []
     for raw in rows[1:]:
+        if len(out) >= MAX_ROWS:
+            raise ChartError("dataset has more than %d rows" % MAX_ROWS)
         row = {}
         for i, name in enumerate(header):
             row[name] = raw[i] if i < len(raw) else ""
@@ -287,12 +332,16 @@ def parse_json(text):
     """Rows from a JSON array, an object with a row array, or JSON Lines."""
     try:
         obj = json.loads(text)
+    except RecursionError:
+        raise ChartError("inline JSON is nested too deeply")
     except ValueError:
         obj = None
         lines = [ln for ln in text.splitlines() if ln.strip()]
         if lines:
             try:
                 obj = [json.loads(ln) for ln in lines]
+            except RecursionError:
+                raise ChartError("inline JSON is nested too deeply")
             except ValueError:
                 raise ChartError("inline data is neither JSON nor JSON Lines")
     return _json_rows(obj)
@@ -329,6 +378,10 @@ def _json_rows(obj):
 
 
 def _rows_from_dicts(rows):
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ChartError("a row must be an object, not %s"
+                             % type(row).__name__)
     columns = []
     for row in rows:
         for key in row:
@@ -423,13 +476,22 @@ def parse_xml(text):
     return _rows_from_dicts(rows)
 
 
+def _strip_fence(text):
+    """A pasted Markdown fence is packaging around the data, not data."""
+    s = text.strip()
+    m = re.match(r"^(?:```|~~~)[\w+-]*[ \t]*\r?\n(.*?)(?:\r?\n)?(?:```|~~~)\s*$",
+                 s, re.S)
+    return m.group(1) if m else text
+
+
 def parse_inline(text, fmt=None):
     """Detect and parse inline CSV/TSV/JSON/XML text."""
     if not isinstance(text, str) or not text.strip():
         raise ChartError("inline source needs text")
     if len(text.encode("utf-8")) > MAX_INLINE:
         raise ChartError("inline data is larger than %d bytes" % MAX_INLINE)
-    fmt = (fmt or "").lower().strip()
+    text = _strip_fence(text)
+    fmt = str(fmt or "").lower().strip()
     stripped = text.lstrip()
     if fmt in ("", "auto"):
         if stripped[:1] in "[{":
@@ -562,10 +624,17 @@ def _authorizer(action, arg1, arg2, dbname, trigger):
 
 
 def _read_connection(path, timeout_ms=2000):
-    conn = sqlite3.connect("file:%s?mode=ro"
-                           % urllib.parse.quote(path, safe="/:"),
-                           uri=True, timeout=5.0)
-    conn.execute("PRAGMA query_only = ON")
+    conn = None
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro"
+                               % urllib.parse.quote(path, safe="/:"),
+                               uri=True, timeout=5.0)
+        conn.execute("PRAGMA query_only = ON")
+    except sqlite3.Error as exc:
+        if conn is not None:
+            conn.close()
+        raise ChartError("%s is not a readable database: %s"
+                         % (os.path.basename(path), exc))
     deadline = time.monotonic() + max(1.0, timeout_ms / 1000.0)
     conn.set_progress_handler(
         lambda: 1 if time.monotonic() > deadline else 0, 10_000)
@@ -578,9 +647,17 @@ def _query_conn(conn, sql, params=(), max_rows=MAX_SQL_ROWS):
     if len(params) > 100 or not all(
             isinstance(p, (str, int, float)) or p is None for p in params):
         raise ChartError("SQL parameters must be at most 100 JSON scalars")
-    cur = conn.execute(sql, params)
-    columns = [d[0] for d in (cur.description or ())]
-    rows = cur.fetchmany(max_rows + 1)
+    try:
+        cur = conn.execute(sql, params)
+        columns = [d[0] for d in (cur.description or ())]
+        rows = cur.fetchmany(max_rows + 1)
+    except sqlite3.OperationalError as exc:
+        if "interrupted" in str(exc).lower():
+            raise ChartError("the query was interrupted (too slow or too "
+                             "large for a chart)")
+        raise ChartError("SQL failed: %s" % exc)
+    except sqlite3.Error as exc:
+        raise ChartError("SQL failed: %s" % exc)
     truncated = len(rows) > max_rows
     rows = rows[:max_rows]
     out = []
@@ -599,7 +676,7 @@ def load_source(source, data_root=None, databases=None):
     """A dataset from one declared source; paths stay inside the workspace."""
     if not isinstance(source, dict):
         raise ChartError("source must be an object")
-    kind = (source.get("kind") or "inline").lower()
+    kind = str(source.get("kind") or "inline").lower()
     if kind in ("inline", "text"):
         parsed = parse_inline(source.get("data"), source.get("format"))
         parsed["source"] = {"kind": "inline",
