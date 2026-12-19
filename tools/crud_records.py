@@ -127,6 +127,14 @@ class CrudRecordsMixin:
         copy of the same record, so they are left out; two records with the
         same remaining fields and values are the same thing said twice.
         Numbers compare as numbers, so 25 and 25.0 are one amount.
+
+        Tenancy is bookkeeping too: a stored record carries owner, tenant,
+        space and acl, while the record being created is stamped with them
+        only after this check. Left in the key, every duplicate looked
+        different from the thing it duplicates and identical creates piled
+        up (a replayed plan doubled its contacts). The candidates are read
+        from the caller's own space, so dropping these cannot merge two
+        people's records.
         """
         # owner/tenant/space/acl are stamped by _acl_before_save after this
         # check, so without them here a record's first copy (already stamped)
@@ -449,24 +457,14 @@ class CrudRecordsMixin:
                 "tool": tool, "action": "undo",
                 "detail": "the %s %s %s, so I left it alone"
                           % (tool, entry.get("id"), why)}
-    def undo_last(self):
-        """Take back the last mutation this session made, once.
+    def _undo_apply(self, entry):
+        """Apply one recorded inverse, or refuse it.
 
-        Bounded on purpose: one step, only this user's own write, and only
-        while the row still holds exactly what that write left. A later
-        change - this session, another tool, another process - makes it a
-        refusal instead of a silent overwrite, because the row is no longer
-        the thing the person asked to take back. The slot is consumed by the
-        attempt, so a second "undo" cannot walk further back in history.
+        The row must still hold exactly what the recorded write left it
+        as: a later change - this session, another tool, another process -
+        makes it a refusal instead of a silent overwrite, because the row is
+        no longer the thing the person asked to take back.
         """
-        if getattr(self, "_read_only", False):
-            raise ReadOnlyWrite("undo")
-        entry = getattr(self, "_undo_entry", None)
-        self._undo_entry = None
-        if not entry:
-            return {"status": "abstain", "reason": "no_record",
-                    "tool": "undo", "action": "undo",
-                    "detail": "no change of mine to undo in this session"}
         tool = entry["tool"]
         records = self._load_raw(tool)
         cur = next((r for r in records if r.get("id") == entry["id"]), None)
@@ -512,6 +510,25 @@ class CrudRecordsMixin:
                 "record": restored,
                 "value": "Undone: restored the %s I removed (%s)."
                          % (tool, self._undo_label(restored))}
+    def undo_last(self):
+        """Take back the last mutation this session made, once.
+
+        Bounded on purpose: one step, only this user's own write, and only
+        while the row still holds exactly what that write left. A later
+        change - this session, another tool, another process - makes it a
+        refusal instead of a silent overwrite, because the row is no longer
+        the thing the person asked to take back. The slot is consumed by the
+        attempt, so a second "undo" cannot walk further back in history.
+        """
+        if getattr(self, "_read_only", False):
+            raise ReadOnlyWrite("undo")
+        entry = getattr(self, "_undo_entry", None)
+        self._undo_entry = None
+        if not entry:
+            return {"status": "abstain", "reason": "no_record",
+                    "tool": "undo", "action": "undo",
+                    "detail": "no change of mine to undo in this session"}
+        return self._undo_apply(entry)
     def _remember(self, tool, rec):
         """Note the record a turn just created or changed."""
         fields = self.tools.get(tool, {}).get("fields") or {}

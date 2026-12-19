@@ -141,6 +141,24 @@ for who, city in (("ana", "Berlin"), ("leo", "Rome"), ("mia", "Berlin")):
     r = turn("Add a contact for %s in %s" % (who, city))
     gate("seed contact %s" % who, r.get("status") == "done", r)
 
+# --- an identical create is the same thing said twice ---------------------
+# Stored records carry owner/tenant/space/acl; a record being created is
+# stamped with them after the duplicate check. When those bookkeeping fields
+# were part of the content key, no duplicate ever matched and a replayed plan
+# doubled its records. Run in its own session so the seeded rows above keep
+# their shape for the gates below.
+dup = m.tool("rebar_open_session", user="dup", data=DATA)["session"]
+first = m.tool("rebar_handle", text="Add a contact for Zeno", session=dup)
+again = m.tool("rebar_handle", text="Add a contact for Zeno", session=dup)
+first_id = (first.get("record") or {}).get("id")
+gate("an identical create folds into the record it repeats",
+     bool(first_id) and first_id == (again.get("record") or {}).get("id"),
+     (first.get("record"), again.get("record")))
+r = m.tool("contacts", session=dup, action="query",
+           ops={"filter": {"title": "Zeno"}})
+gate("...and the repeated create stores exactly one row",
+     r.get("count") == 1, r.get("records"))
+
 r = contacts(action="query", ops={"filter": {"city": "berlin"}})
 gate("a filter returns only the matching rows",
      r.get("count") == 2 and {x["title"] for x in r["records"]}

@@ -38,12 +38,24 @@ PLAN_OFFSET_RE = re.compile(
     re.I)
 PLAN_PRONOUN_RE = re.compile(r"\b(?:that date|that day|that time|it|that)\b",
                              re.I)
+# Taking a plan back. "cancel the plan" keeps what already ran (the long-
+# standing meaning); these phrases also undo the steps that wrote something,
+# newest first, each only while its row still holds what the step left.
+PLAN_ABORT = frozenset((
+    "undo the plan", "undo plan", "rollback the plan", "roll back the plan",
+    "abort the plan", "cancel the plan and undo", "undo the plan changes"))
+PLAN_STATUS = frozenset((
+    "plan status", "whats the plan", "what is the plan",
+    "status of the plan"))
 
 
 
 class PlanMixin:
     def _plan_path(self):
         return os.path.join(self.data, "plan.json")
+
+    def _plan_undo_path(self):
+        return os.path.join(self.data, "plan_undo.json")
 
     _PLAN_STATUS = ("pending", "done", "skipped", "repair", "confirm")
 
@@ -150,6 +162,13 @@ class PlanMixin:
         merged["bindings"] = self._plan_merge_map(
             base.get("bindings") or {}, cache.get("bindings") or {},
             fresh.get("bindings") or {})
+        # the undo trail is append-only while a plan runs: keep the longest
+        # copy so a step another process completed is still reversible
+        base_undo = base.get("undo") or []
+        cache_undo = cache.get("undo") or []
+        fresh_undo = fresh.get("undo") or []
+        pick = cache_undo if len(cache_undo) >= len(fresh_undo) else fresh_undo
+        merged["undo"] = pick if len(pick) >= len(base_undo) else base_undo
         return merged
 
     def _plan_save(self):
@@ -219,11 +238,135 @@ class PlanMixin:
             self.plan = fresh
             self._plan_base = copy.deepcopy(fresh)
 
+    def _plan_begin(self, steps):
+        """Start a plan.
+
+        An undo entry left from an earlier turn belongs to that turn, not to
+        this plan's first step, so it is dropped before the plan runs.
+        """
+        self._undo_entry = None
+        self._plan_undo_write([])
+        self.plan = {"steps": steps, "bindings": {}}
+
+    def _plan_undo_read(self):
+        """The undo trail of the last plan that ran, if it is still there."""
+        try:
+            with open(self._plan_undo_path()) as fh:
+                got = json.load(fh)
+            return got if isinstance(got, list) else []
+        except Exception:
+            return []
+
+    def _plan_undo_write(self, entries):
+        """Keep (or clear) the trail outside plan.json, which a finished
+        plan deletes; a completed plan stays reversible until the next one."""
+        if getattr(self, "_read_only", False):
+            return
+        path = self._plan_undo_path()
+        try:
+            if not entries:
+                if os.path.exists(path):
+                    os.remove(path)
+                return
+            tmp = path + ".tmp"
+            with open(tmp, "w") as fh:
+                json.dump(entries, fh)
+            os.replace(tmp, path)
+        except Exception as e:
+            sys.stderr.write("rebar plan undo save failed: %s\n" % e)
+
+    def _plan_capture(self, p):
+        """Keep the inverse of a step's write on the plan, for rollback.
+
+        The single-step slot is left alone: a plain "undo" right after a plan
+        keeps its old meaning (take back the last write). If that already
+        happened, a later "undo the plan" refuses the entry instead of
+        undoing it twice, because the row no longer holds what the step left.
+        """
+        entry = getattr(self, "_undo_entry", None)
+        if not entry:
+            return False
+        entries = p.setdefault("undo", [])
+        # A step that did not write leaves the slot holding the previous
+        # step's entry; the same inverse twice would undo one change twice.
+        if entries and (entries[-1] is entry or entries[-1] == entry):
+            return False
+        entries.append(entry)
+        return True
+
+    def _plan_undo_entries(self, entries):
+        """Apply inverses newest first. Returns (done, refused) results."""
+        done, refused = [], []
+        for entry in reversed(entries):
+            try:
+                out = self._undo_apply(entry)
+            except Exception as e:  # a rollback never crashes the turn
+                out = {"status": "abstain", "reason": "error",
+                       "tool": entry.get("tool"), "action": "undo",
+                       "detail": str(e)}
+            (done if out.get("status") == "done" else refused).append(out)
+        return done, refused
+
+    @staticmethod
+    def _plan_undo_result(done, refused):
+        return {"status": "done", "tool": "plan", "action": "undo",
+                "undone": len(done), "refused": len(refused),
+                "results": done + refused,
+                "value": "Undid %d change(s) from this plan%s."
+                         % (len(done),
+                            "" if not refused else
+                            "; left %d alone because the row changed"
+                            % len(refused))}
+
+    def _plan_rollback(self):
+        """Undo the writes a plan completed, newest first, then drop it.
+
+        Best effort by design: every entry is applied only while its row
+        still holds what that step left, so a row changed by someone else is
+        left alone and reported instead of being overwritten.
+        """
+        entries = list((self.plan or {}).get("undo") or [])
+        if not entries:
+            self.plan = None
+            self._plan_save()
+            return {"status": "abstain", "reason": "no_record",
+                    "tool": "plan", "action": "undo",
+                    "detail": "this plan made no change I can take back"}
+        done, refused = self._plan_undo_entries(entries)
+        self.plan = None
+        self._plan_save()
+        self._plan_undo_write([])
+        return self._plan_undo_result(done, refused)
+
+    def _plan_rollback_last(self):
+        """Undo the plan that ran last, after it completed or was cancelled."""
+        entries = self._plan_undo_read()
+        if not entries:
+            return {"status": "abstain", "reason": "no_record",
+                    "tool": "plan", "action": "undo",
+                    "detail": "no recent plan change to take back"}
+        done, refused = self._plan_undo_entries(entries)
+        self._plan_undo_write([])
+        return self._plan_undo_result(done, refused)
+
     def _plan_turn(self, text, low):
         """Plan-layer entry point inside _handle. Returns a response dict
         when the plan model owns this turn, None to fall through."""
         self._plan_refresh()
         p = self.plan
+        nrm = " ".join(re.sub(r"[.!?,;:'\"]+", " ", low).split())
+        if p is None:
+            if nrm in PLAN_ABORT:
+                return self._plan_rollback_last()
+            if nrm in PLAN_STATUS:
+                entries = self._plan_undo_read()
+                if entries:
+                    return {"status": "done", "tool": "plan",
+                            "action": "status", "plan": [], "undoable":
+                            len(entries),
+                            "note": "%d change(s) from the last plan can be "
+                                    "undone: say 'undo the plan'."
+                                    % len(entries)}
         if p is not None:
             # a step left in 'confirm' with no pending gate means the
             # confirm was declined or consumed: the plan pauses and the
@@ -234,13 +377,22 @@ class PlanMixin:
                     if s["status"] == "confirm":
                         s["status"] = "pending"
                 self._plan_save()
-            nrm = " ".join(re.sub(r"[.!?,;:'\"]+", " ", low).split())
+            if nrm in PLAN_ABORT:
+                return self._plan_rollback()
             if nrm in PLAN_CMD:
                 if "cancel" in nrm or "drop the plan" in nrm:
+                    kept = len(p.get("undo") or [])
+                    if kept:
+                        self._plan_undo_write(p.get("undo") or [])
                     self.plan = None
                     self._plan_save()
-                    return {"status": "done", "tool": "plan",
-                            "action": "cancel"}
+                    out = {"status": "done", "tool": "plan",
+                           "action": "cancel"}
+                    if kept:
+                        out["note"] = ("%d change(s) already made were kept."
+                                       " Say 'undo the plan' to take them "
+                                       "back." % kept)
+                    return out
                 if nrm.startswith("skip"):
                     k = None
                     for i, s in enumerate(p["steps"]):
@@ -256,7 +408,8 @@ class PlanMixin:
                 if "continue" in nrm or "go on" in nrm:
                     return self._plan_run()
                 return {"status": "done", "tool": "plan", "action": "status",
-                        "plan": self._plan_summary()}
+                        "plan": self._plan_summary(),
+                        "undoable": len(p.get("undo") or [])}
             # conditionals never silently join an active plan: an 'if ...'
             # while steps are unfinished asks instead of executing the
             # branch clause as a plain step (the blind-create trap)
@@ -296,15 +449,14 @@ class PlanMixin:
             if isinstance(csteps, dict):
                 return csteps
             if csteps:
-                self.plan = {"steps": csteps, "bindings": {}}
+                self._plan_begin(csteps)
                 self._plan_save()
                 return self._plan_run()
         # compose: explicit sequencing, every clause carrying an action verb
         clauses = self._plan_split(text)
         if clauses:
-            self.plan = {"steps": [{"text": c, "status": "pending",
-                                    "result": None} for c in clauses],
-                         "bindings": {}}
+            self._plan_begin([{"text": c, "status": "pending",
+                               "result": None} for c in clauses])
             self._plan_save()
             return self._plan_run()
         # implicit two-step: a date offset over a queryable event phrase
@@ -312,9 +464,8 @@ class PlanMixin:
         # looks the event up, then rewrites the step against the found date
         steps2 = self._plan_implicit(text)
         if steps2:
-            self.plan = {"steps": [{"text": c, "status": "pending",
-                                    "result": None} for c in steps2],
-                         "bindings": {}}
+            self._plan_begin([{"text": c, "status": "pending",
+                               "result": None} for c in steps2])
             self._plan_save()
             return self._plan_run()
         return None
@@ -513,8 +664,8 @@ class PlanMixin:
                     "action": "condition_false",
                     "note": "not running it: %s. Say '%s' without the "
                             "'if' to run it anyway." % (why, action)}
-        self.plan = {"steps": [{"text": action, "status": "pending",
-                                "result": None}], "bindings": {}}
+        self._plan_begin([{"text": action, "status": "pending",
+                           "result": None}])
         self._plan_save()
         out = self._plan_run()
         if isinstance(out, dict):
@@ -671,6 +822,7 @@ class PlanMixin:
                 steps = self._plan_summary()
                 results = [s.get("result") for s in p["steps"]
                            if s.get("status") == "done" and s.get("result")]
+                self._plan_undo_write(p.get("undo") or [])
                 self.plan = None
                 self._plan_save()
                 return {"status": "done", "tool": "plan",
@@ -759,6 +911,7 @@ class PlanMixin:
                         "plan": self._plan_summary()}
             s["status"] = "done"
             s["result"] = r
+            self._plan_capture(p)
             self._plan_bind(r)
             self._plan_save()
 
@@ -774,6 +927,7 @@ class PlanMixin:
         s = self.plan["steps"][i]
         s["status"] = "done"
         s["result"] = r
+        self._plan_capture(self.plan)
         self._plan_bind(r)
         self._plan_save()
         return self._plan_run()
