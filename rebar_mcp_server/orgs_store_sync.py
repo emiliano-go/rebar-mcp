@@ -320,8 +320,17 @@ class OrgStoreSyncMixin:
     def budget_commit(self, org, actor, lease, amount=None):
         """Turn a hold into spend; the amount can never exceed the hold."""
         try:
-            self._require(org, actor, "member")
-            out = self._budget(org).commit(lease, amount=amount, actor=actor)
+            role = self._require(org, actor, "member")
+            ledger = self._budget(org)
+            held = ledger.lease(lease)
+            if isinstance(held, dict) and held.get("actor") \
+                    and held["actor"] != actor \
+                    and ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
+                return OrgError(
+                    "forbidden",
+                    "only the holder or an organisation admin may commit "
+                    "this lease").payload()
+            out = ledger.commit(lease, amount=amount, actor=actor)
             out["org"] = org
             return out
         except OrgError as exc:
@@ -331,8 +340,17 @@ class OrgStoreSyncMixin:
     def budget_release(self, org, actor, lease, reason=None):
         """Give a hold back unspent (a failed or cancelled unit of work)."""
         try:
-            self._require(org, actor, "member")
-            out = self._budget(org).release(lease, reason=reason, actor=actor)
+            role = self._require(org, actor, "member")
+            ledger = self._budget(org)
+            held = ledger.lease(lease)
+            if isinstance(held, dict) and held.get("actor") \
+                    and held["actor"] != actor \
+                    and ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
+                return OrgError(
+                    "forbidden",
+                    "only the holder or an organisation admin may release "
+                    "this lease").payload()
+            out = ledger.release(lease, reason=reason, actor=actor)
             out["org"] = org
             return out
         except OrgError as exc:

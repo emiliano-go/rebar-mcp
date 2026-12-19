@@ -466,7 +466,7 @@ class OrgStoreSettingsMixin:
             return OrgError("invalid_lease", "ttl_s must be a number").payload()
         try:
             with _file_lock(self._lock_path(org)):
-                self._require(org, actor)
+                self._require(org, actor, "admin")
                 data = self._load_secrets(org)
                 if name not in data:
                     return OrgError("not_found", "no such secret").payload()
