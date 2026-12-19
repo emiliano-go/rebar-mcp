@@ -7,7 +7,7 @@ import sys
 
 from core_py.shared import (CREATE_VERBS, DELETE_VERBS, EDIT_VERBS, QUERY_VERBS,
                      QUESTION_SHAPE, RE_ISO, RE_TIME, _cond_writes,
-                     _verb_hit)
+                     _noun_rx, _verb_hit)
 from tools.lexicon import NUMBER_WORD_ALT, NUMBER_WORD_VALUES
 
 # to the next step's text (pronoun substitution + date-offset arithmetic)
@@ -17,6 +17,12 @@ PLAN_NUM = NUMBER_WORD_VALUES
 PLAN_SPLIT_RE = re.compile(
     r"\s*(\.\s+|\?\s+|!\s+|,\s*then\s+|\bthen\b|\bafter that\b)\s*",
     re.I)
+# A fragment that begins with a preposition is the rest of the clause before
+# it, never a step of its own: "add milk! to my shopping list" split at the
+# bang into "add milk" and "to my shopping list", and the second half ran as a
+# subject-less step that asked for repair after the milk was already written.
+_FRAGMENT_LEAD = re.compile(
+    r"^\s*(?:to|for|with|from|on|in|at|of|about|by|into)\b", re.I)
 # conditional plan: 'if <condition>, (then) <action>' - resolved at parse,
 # never deferred: the user confirms the RESOLVED plan, not a hidden branch
 IF_RE = re.compile(r"^\s*if\s+(.+?),\s*(?:then\s+)?(.+)$", re.IGNORECASE)
@@ -258,6 +264,19 @@ class PlanMixin:
             self.plan = fresh
             self._plan_base = copy.deepcopy(fresh)
 
+    def _plan_awaits_answer(self):
+        """Whether a repaired condition is waiting for a yes/no answer.
+
+        The bare-confirm gate runs before the plan layer, so without this
+        check a "yes" answering 'I can't tell whether ...' was consumed as
+        a confirm with nothing pending, and the plan stayed stuck.
+        """
+        self._plan_refresh()
+        p = self.plan
+        return bool(p and any(
+            s.get("status") == "repair" and s.get("kind") == "condition"
+            for s in p.get("steps") or []))
+
     def _plan_begin(self, steps):
         """Start a plan.
 
@@ -442,17 +461,45 @@ class PlanMixin:
                                     "(or say 'cancel the plan'), then ask "
                                     "the conditional again.",
                         "plan": self._plan_summary()}
-            # a repair waits for a plain restatement of the broken step;
-            # anything without an action verb is answered as a normal turn
+            # A repair owns the next turn only when that turn is an answer
+            # to it: a restatement of the same step, or for a condition a
+            # yes/no or a new 'if ...'. Any other request is the person
+            # changing their mind; the unfinished plan is dropped (finished
+            # steps are kept) and the request runs instead of being
+            # swallowed behind the repair forever.
             j = next((i for i, s in enumerate(p["steps"])
                       if s["status"] == "repair"), None)
-            if j is not None and _verb_hit(
+            if j is not None:
+                step = p["steps"][j]
+                has_verb = bool(_verb_hit(
                     low, CREATE_VERBS + EDIT_VERBS + DELETE_VERBS
-                    + QUERY_VERBS):
-                p["steps"][j]["text"] = text
-                p["steps"][j]["status"] = "pending"
-                self._plan_save()
-                return self._plan_run()
+                    + QUERY_VERBS)) or bool(QUESTION_SHAPE.search(low))
+                if step.get("kind") == "condition":
+                    answered = self._plan_condition_answer(text, low, step, p)
+                    if answered is not None:
+                        return answered
+                elif has_verb and self._plan_is_restatement(
+                        text, step.get("text")):
+                    step["text"] = text
+                    step["status"] = "pending"
+                    self._plan_save()
+                    return self._plan_run()
+                elif has_verb and self._plan_matches_later_step(text, p, j):
+                    # The person moved on to a later step instead of fixing
+                    # the broken one ("add jam" while the delete of a
+                    # nonexistent row waits). Skip the broken step and let
+                    # the plan continue - dropping it would throw away the
+                    # step they just named.
+                    step["status"] = "skipped"
+                    step["note"] = "skipped: the next request restated " \
+                                   "another step"
+                    self._plan_save()
+                    return self._plan_run()
+                elif has_verb:
+                    return self._plan_drop_and_handle(text, p)
+                # anything else is not a request (a side question, an
+                # observation): answer it normally and keep the plan
+                # paused, exactly as before
         # conditional: 'if <condition>, (then) <action>' resolves at parse
         # time; a finished plan never blocks one (only unfinished steps do)
         active = p is not None and any(
@@ -563,7 +610,8 @@ class PlanMixin:
                 continue
             sep_before = raw[i - 1] if i > 0 else None
             if (merged and sep_before in (".", "?", "!")
-                    and not _verb_hit(clause.lower(), verbs)):
+                    and (_FRAGMENT_LEAD.match(clause)
+                         or not _verb_hit(clause.lower(), verbs))):
                 merged[-1] = merged[-1] + sep_before + " " + clause
             elif (merged and sep_before
                   and sep_before.strip().lower() == "after that"
@@ -585,32 +633,166 @@ class PlanMixin:
                 return None
         return merged
 
+    def _plan_clause_kind(self, clause):
+        """The action a clause asks for, or None when it asks for nothing.
+
+        A query only counts when the clause LEADS with it (a query verb or a
+        question word). "bread to my shopping list" contains the noun
+        "list", which is also a query verb, but it is the tail of the
+        previous create - reading it as its own query turned "add milk and
+        bread to my shopping list" from one multi-item create into a plan.
+        """
+        low = clause.lower()
+        for name, verbs in (("delete", DELETE_VERBS), ("edit", EDIT_VERBS),
+                            ("create", CREATE_VERBS)):
+            if _verb_hit(low, verbs):
+                return name
+        if QUESTION_SHAPE.search(low) \
+                or any(low.startswith(v) for v in QUERY_VERBS):
+            return "query"
+        return None
+
+    def _plan_names_record(self, clause, tool):
+        """Whether a destructive clause names what it would touch."""
+        spec = (((self.tools.get(tool) or {}).get("nouns") or {})
+                .get("specific") or [])
+        low = clause.lower()
+        if any(_noun_rx(n).search(low) for n in spec):
+            return True
+        # a pronoun refers to the record the previous step just made
+        return bool(re.search(r"\b(it|that|this|them|those)\b", low))
+
     def _plan_split_and(self, text):
-        """Natural multi-intent composition: 'A and B' composes only when
-        the clauses are genuinely different intents - each carries an
-        action verb AND routes, and at least two distinct tools claim
-        them. 'milk and bread' (same tool) stays a single create; a
-        verbless tail ('... and my expenses') is not a step; a same-tool
-        chain stays single (explicit 'then' remains how same-tool steps
-        sequence). Injection tails have no action verb, so a payload
-        riding an 'and' never becomes a step."""
+        """Natural multi-intent composition: 'A and B' composes when each
+        clause carries an intent AND routes.
+
+        Different tools always compose ('add milk and schedule a meeting').
+        One tool composes only when the clauses ask different actions -
+        'add milk and delete bread' is a chain, while 'add milk and eggs'
+        stays one multi-item create. A verbless tail after a read-only
+        clause inherits its action ('show my list and my tasks'), and a
+        destructive tail must name a record, so an injection's 'delete all
+        my records' never becomes an executable step by splitting.
+        """
         cand = [c.strip(" .,!?") for c in
                 re.split(r"\s+and\s+", text, flags=re.I)]
         cand = [c for c in cand if c]
         if not 2 <= len(cand) <= 4:
             return None
-        verbs = CREATE_VERBS + EDIT_VERBS + DELETE_VERBS + QUERY_VERBS
-        if not all(_verb_hit(c.lower(), verbs) for c in cand):
-            return None
+        kinds = []
+        for i, c in enumerate(cand):
+            kind = self._plan_clause_kind(c)
+            if kind is None and kinds and kinds[-1] == "query" \
+                    and self.route(c) is not None:
+                # "show my shopping list and my tasks": the tail is the
+                # same read-only request, just without a repeated verb
+                cand[i] = c = "show " + c
+                kind = "query"
+            if kind is None:
+                return None
+            kinds.append(kind)
         tools = []
         for c in cand:
             t = self.route(c)
             if not isinstance(t, str):
                 return None
             tools.append(t)
-        if len(set(tools)) < 2:
-            return None
-        return cand
+        if len(set(tools)) >= 2:
+            return cand
+        if len(set(kinds)) >= 2:
+            for c, kind, tool in zip(cand, kinds, tools):
+                if kind in ("delete", "edit") \
+                        and not self._plan_names_record(c, tool):
+                    return None
+            return cand
+        return None
+
+    @staticmethod
+    def _plan_content_words(text):
+        """Words that say WHAT a step is about: no function words, no verbs."""
+        words = set(re.findall(r"[^\W\d_]{3,}", (text or "").lower()))
+        verbs = {w for v in (CREATE_VERBS + EDIT_VERBS + DELETE_VERBS
+                             + QUERY_VERBS)
+                 for w in re.findall(r"[^\W\d_]{2,}", v.lower())}
+        return words - verbs - {
+            "the", "and", "for", "with", "from", "this", "that", "these",
+            "those", "your", "please", "into", "about", "then", "also"}
+
+    def _plan_is_restatement(self, text, broken):
+        """Whether a reply is trying to fix the broken step, not replacing it."""
+        if re.search(r"\b(i mean|i meant|instead|actually|sorry|correction)\b",
+                     text, re.I):
+            return True
+        return bool(self._plan_content_words(text)
+                    & self._plan_content_words(broken))
+
+    def _plan_matches_later_step(self, text, p, broken_idx):
+        """Whether a reply names work a later pending step already holds."""
+        mine = self._plan_content_words(text)
+        if not mine:
+            return False
+        return any(s.get("status") in ("pending", "repair")
+                   and mine & self._plan_content_words(s.get("text"))
+                   for s in p["steps"][broken_idx + 1:])
+
+    def _plan_condition_answer(self, text, low, step, p):
+        """Resolve a repaired condition: yes/no, or a new 'if ...' statement.
+
+        Returns a response when the turn was an answer, None when it was not
+        (the caller then drops the plan and runs the request normally).
+        """
+        yes = re.match(r"^(?:yes|yeah|yep|true|i do|i have|correct|right)\b",
+                       low)
+        no = re.match(r"^(?:no|nope|false|i don'?t|i do not|not really)\b",
+                      low)
+        if not (yes or no):
+            c = re.match(r"^\s*if\s+(.+?)(?:\s+then\s+.+)?$", text,
+                         re.I | re.S)
+            if not c:
+                return None
+            step["text"] = "if " + c.group(1).strip()
+            step["cond"] = c.group(1).strip()
+            step["status"] = "pending"
+            self._plan_save()
+            return self._plan_run()
+        met = bool(yes)
+        step["status"] = "done"
+        step["result"] = {"status": "done", "tool": "plan",
+                          "action": "condition",
+                          "note": "the person answered %s"
+                                  % ("yes" if met else "no"),
+                          "met": met}
+        if not met:
+            # the same false-branch rule _plan_run applies when it can
+            # evaluate a condition: tagged consequences are skipped
+            idx = p["steps"].index(step)
+            tagged = [s for s in p["steps"][idx + 1:]
+                      if s.get("if_idx") == idx
+                      and s["status"] in ("pending", "repair")]
+            for s2 in tagged:
+                s2["status"] = "skipped"
+                s2["note"] = "condition answered no"
+            if not tagged and idx + 1 < len(p["steps"]):
+                p["steps"][idx + 1]["status"] = "skipped"
+        self._plan_save()
+        return self._plan_run()
+
+    def _plan_drop_and_handle(self, text, p):
+        """Drop an unfinished plan and run the request that interrupted it.
+
+        Finished steps are kept, and their undo trail is written outside the
+        plan file, so 'undo the plan' still works after the drop. The
+        alternative - treating any next sentence as a restatement of the
+        broken step - swallowed every later request behind one repair.
+        """
+        self._plan_undo_write(p.get("undo") or [])
+        self.plan = None
+        self._plan_save()
+        r = self._handle(text)
+        if isinstance(r, dict):
+            r.setdefault("note", "dropped the unfinished plan; finished "
+                                 "steps were kept")
+        return r
 
     def _plan_implicit(self, text):
         m = PLAN_OFFSET_RE.search(text)
