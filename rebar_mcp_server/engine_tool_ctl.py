@@ -65,6 +65,7 @@ ENGINE BEHAVIOUR EVERY TOOL INHERITS
 ADDING A TOOL = one registry entry + one archive file. Zero engine changes.
 """
 
+import collections
 import contextlib
 import hashlib
 import json
@@ -133,6 +134,28 @@ from rebar_mcp_server.engine_base import (
 
 
 
+#: Attributes that belong to one conversation, not to the workspace
+#: controller. One controller serves every conversation of a member (and, in
+#: an organisation, every member), so state left on the instance is state the
+#: next conversation inherits: the last record list an export replays, the
+#: question a correction attaches to, the offer a bare "yes" accepts. Each
+#: turn swaps in its own session's values and puts them back afterwards.
+SESSION_STATE_ATTRS = (
+    "_last_export", "_last_list", "docs_cta", "_docs_note", "_docs_last",
+    "_docs_last_data", "_docs_topic", "_last_question", "_last_tool",
+    "_last_ask", "_web_offer", "_route_correction", "docs_shown",
+    "plan", "_plan_base",
+)
+#: The value each attribute has when a conversation has not set it. Only
+#: docs_shown is a container; it is copied per turn so two conversations
+#: never append to the same list.
+SESSION_STATE_DEFAULTS = {name: None for name in SESSION_STATE_ATTRS}
+SESSION_STATE_DEFAULTS["docs_shown"] = ()
+#: Conversations whose state is kept between turns. Bounded like the pending
+#: slots: an old conversation loses its carry-over, never another one's.
+MAX_SESSION_STATES = 32
+
+
 class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
               ResearchMixin,
               CrudMixin, ExtractionMixin, RoutingMixin, LearningMixin,
@@ -149,28 +172,65 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
     # slot, and a file written before sessions existed is read as that slot.
     # The file is the source of truth; _pending_cache mirrors this session.
     MAX_PENDING_SESSIONS = 16
+    #: A slot names its principal and its session. The separator cannot
+    #: appear in a workspace id, so ("alice", "s1") can never read
+    #: ("alice\x1fs1", "").
+    _PENDING_SEP = "\x1f"
+
+    def _pending_principal(self):
+        """The person a pending belongs to: the turn's actor, else the owner.
+
+        An organisation's shared workspace is one controller for every
+        member, so the workspace id alone is not a person: without the actor
+        two members with the same conversation id shared one pending slot.
+        """
+        return str(getattr(self, "actor", None)
+                   or getattr(self, "user", "default") or "default")[:64]
 
     def _pending_sid(self):
         sid = getattr(self, "session_id", None)
         return str(sid)[:64] if sid else ""
 
+    def _pending_slot(self):
+        return "%s%s%s" % (self._pending_principal(), self._PENDING_SEP,
+                           self._pending_sid())
+
+    def _legacy_pending_ok(self):
+        """Whether a pre-scoping slot may be read as this caller's.
+
+        A bare session id (and the anonymous slot) was written before slots
+        named their principal. A person's own workspace has one person in
+        it, so such a slot is still theirs. An organisation's shared
+        workspace has several members and there is no honest way to
+        attribute it: it is left unread rather than handed to whoever asks
+        first.
+        """
+        return not str(getattr(self, "user", "")).startswith("org-")
+
+    def _pending_lookup(self, slots, slot, sid):
+        value = slots.get(slot)
+        if value is not None or not self._legacy_pending_ok():
+            return value
+        if sid and slots.get(sid) is not None:
+            return slots.get(sid)
+        return slots.get("")
+
     @property
     def pending(self):
-        sid = self._pending_sid()
+        slot = self._pending_slot()
         key = self._pending_file_key()
         if key != getattr(self, "_pending_seen", None) \
-                or sid != getattr(self, "_pending_seen_sid", None):
+                or slot != getattr(self, "_pending_seen_slot", None):
             # another instance or process wrote (or consumed) the file:
-            # this mirror is stale and the file is the truth. The session is
-            # part of the key because one instance serves many conversations:
-            # the file can be unchanged while the slot to read is another one.
+            # this mirror is stale and the file is the truth. The slot is
+            # part of the key because one instance serves many conversations
+            # and many members: the file can be unchanged while the slot to
+            # read is another one.
             slots = self._pending_read_all()
-            value = slots.get(sid)
-            if value is None:
-                value = slots.get("")
+            value = self._pending_lookup(slots, slot, self._pending_sid())
             self._pending_cache = self._pending_dict(value)
             self._pending_seen = key
-            self._pending_seen_sid = sid
+            self._pending_seen_slot = slot
         return getattr(self, "_pending_cache", None)
 
     @pending.setter
@@ -225,10 +285,10 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
         slots = {k: v for k, v in (slots or {}).items()
                  if isinstance(v, dict) and v.get("action")}
         if len(slots) > self.MAX_PENDING_SESSIONS:
-            sid = self._pending_sid()
-            others = [k for k in slots if k != sid]
-            keep = ([sid] if sid in slots else []) + \
-                others[-(self.MAX_PENDING_SESSIONS - (1 if sid in slots else 0)):]
+            slot = self._pending_slot()
+            others = [k for k in slots if k != slot]
+            keep = ([slot] if slot in slots else []) + \
+                others[-(self.MAX_PENDING_SESSIONS - (1 if slot in slots else 0)):]
             slots = {k: slots[k] for k in keep}
         try:
             self._mark_write()
@@ -247,19 +307,75 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
 
     def _pending_save(self):
         slots = self._pending_read_all()
+        slot = self._pending_slot()
         sid = self._pending_sid()
         cache = getattr(self, "_pending_cache", None)
         if cache is None:
-            slots.pop(sid, None)
+            slots.pop(slot, None)
         else:
-            slots[sid] = dict(cache)
-        if sid:
-            # an anonymous pending is single-user; the first session to act
-            # on it owns it, and the legacy slot never lingers beside it
+            slots[slot] = dict(cache)
+        if sid and self._legacy_pending_ok():
+            # in a one-person workspace an anonymous pending is that
+            # person's; the first session to act on it owns it. A shared
+            # workspace keeps it untouched: it cannot be attributed.
             slots.pop("", None)
         self._pending_write_all(slots)
         self._pending_seen = self._pending_file_key()
-        self._pending_seen_sid = sid
+        self._pending_seen_slot = slot
+    # -- per-conversation state -------------------------------------------
+    def _session_state_key(self):
+        """The conversation this turn belongs to, or None for no session.
+
+        The principal is part of it for the same reason it is part of a
+        pending slot: an organisation's workspace is shared, so a session
+        id alone is not an identity.
+        """
+        sid = self._pending_sid()
+        if not sid:
+            return None
+        return "%s%s%s" % (self._pending_principal(), self._PENDING_SEP, sid)
+
+    def _session_state_enter(self):
+        """Load this conversation's state, returning its key (or None).
+
+        Called at the outermost turn only, under the controller lock, so no
+        other conversation can observe the swapped-in values.
+        """
+        key = self._session_state_key()
+        if key is None:
+            return None
+        store = getattr(self, "_session_states", None)
+        if store is None:
+            store = self._session_states = collections.OrderedDict()
+        saved = store.pop(key, None)
+        for name in SESSION_STATE_ATTRS:
+            default = SESSION_STATE_DEFAULTS.get(name)
+            value = saved.get(name, default) if saved else default
+            setattr(self, name, list(value) if isinstance(value, (list, tuple))
+                    else value)
+        if saved is None and hasattr(self, "_plan_load"):
+            # a plan persists per principal on disk; the first turn of a
+            # conversation loads it, later ones keep their own copy
+            self._plan_load()
+        return key
+
+    def _session_state_exit(self, key):
+        """Keep this conversation's state and clear the instance again."""
+        if key is None:
+            return
+        store = getattr(self, "_session_states", None)
+        if store is None:
+            return
+        store[key] = {name: getattr(self, name, None)
+                      for name in SESSION_STATE_ATTRS}
+        store.move_to_end(key)
+        while len(store) > MAX_SESSION_STATES:
+            store.popitem(last=False)
+        for name in SESSION_STATE_ATTRS:
+            default = SESSION_STATE_DEFAULTS.get(name)
+            setattr(self, name, list(default) if isinstance(default, tuple)
+                    else default)
+
     def __init__(self, user="default", data=None, registry=None,
                  policy=None, hooks=(), on_turn_start=None,
                  on_turn_end=None, hooks_raise=True,
@@ -481,7 +597,13 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
             prev_session = getattr(self, "session_id", None)
             prev_actor = getattr(self, "actor", None)
             prev_space = getattr(self, "_space", None)
-            self.session_id = session_id
+            # A nested call (a compound clause, a confirmation replay) is
+            # part of the same turn: it must keep the conversation and the
+            # member it belongs to. Assigning None here moved the nested
+            # clause into the anonymous no-session slot, where its pending
+            # write could be confirmed by another conversation.
+            if session_id is not None:
+                self.session_id = session_id
             if actor:
                 self.actor = str(actor)
             if space:
@@ -495,6 +617,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
             stack = getattr(self, "_prov_stack", None)
             if stack is None:
                 stack = self._prov_stack = []
+            fresh = not stack
+            state_key = self._session_state_enter() if fresh else None
             prov = {"route": "rules", "action": "rules",
                     "fields": "extractor", "gate": "none"}
             stack.append(prov)
@@ -516,6 +640,8 @@ class ToolCtl(DocsMixin, PlanMixin, DbMixin, CurrencyMixin, CalculatorMixin,
                 self.session_id = prev_session
                 self.actor = prev_actor
                 self._space = prev_space
+                if fresh:
+                    self._session_state_exit(state_key)
 
     def _remember_list(self, r):
         """Keep the last plain record list, so a later export can replay it.

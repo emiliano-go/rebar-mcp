@@ -433,6 +433,19 @@ def mcp_gates():
     gate("M _DEFAULT is usable when every session is the default one",
          server._session(None).user == "default"
          and server._session(None).data == server._session(sd).data)
+    # ... but only until another workspace was served. Closing that session
+    # must not bring the fallback back: a caller whose session just ended
+    # would otherwise get the default workspace's records silently.
+    sx = body(call("rebar_open_session",
+                   {"user": "alice", "data": root}))["session"]
+    body(call("rebar_close_session", {"session": sx}))
+    try:
+        server._session(None)
+        refused_after = False
+    except KeyError:
+        refused_after = True
+    gate("M _DEFAULT stays refused after the other session closes",
+         refused_after)
     # registry views carry declarations, never records
     view = dump(server.mcp_tools())
     gate("M the registry view has no user record text",
@@ -465,6 +478,87 @@ def mcp_gates():
 
 def b_data(root, user):
     return os.path.join(root, "users", user)
+
+
+# ------------------------------------------------------- S shared workspace
+def org_workspace(root, org="acme", members=("alice", "bob")):
+    """The organisation's shared workspace controller, as the API builds it."""
+    base = os.path.join(root, "orgs", org)
+    os.makedirs(os.path.join(base, "data"), exist_ok=True)
+    with open(os.path.join(base, "org.json"), "w") as fh:
+        json.dump({"name": org}, fh)
+    with open(os.path.join(base, "members.json"), "w") as fh:
+        json.dump({"members": {u: {"role": "member"} for u in members}}, fh)
+    return engine.ToolCtl(user="org-" + org, data=root)
+
+
+def shared_workspace_gates():
+    """One controller serves every member of an organisation.
+
+    The workspace is shared, so the workspace id is not an identity: a
+    pending confirmation and the carry-over of the last turn belong to the
+    member and the conversation that made them, and to nobody else.
+    """
+    root = fresh()
+    org = org_workspace(root)
+    org.do_create("facts", {"title": "wifi", "value": "alpha"})
+    r = org.handle("Remember that my wifi is beta", session_id="dup",
+                   actor="alice")
+    gate("S alice's re-teach pends", r.get("status") == "pending_confirm",
+         r.get("status"))
+    r = org.handle("confirm", session_id="dup", actor="bob")
+    gate("S bob's confirm under alice's session id touches nothing",
+         r.get("status") == "abstain", r.get("reason", r.get("status")))
+    gate("S alice's pending value is untouched",
+         [x.get("value") for x in org._load("facts")
+          if x.get("title") == "wifi"] == ["alpha"])
+    r = org.handle("confirm", session_id="dup", actor="alice")
+    gate("S alice's own confirm applies",
+         r.get("status") == "done"
+         and [x.get("value") for x in org._load("facts")
+              if x.get("title") == "wifi"] == ["beta"])
+
+    # the last list is conversation state: an export in another conversation
+    # (another member's, or another one of alice's) must not replay it
+    org.handle("add milk to my shopping list", session_id="sa", actor="alice")
+    org.handle("show my shopping list", session_id="sa", actor="alice")
+    r = org.handle("export that as csv", session_id="sb", actor="bob")
+    gate("S another member's export never replays alice's list",
+         r.get("status") == "abstain", r.get("reason", r.get("status")))
+    r = org.handle("export that as csv", session_id="s2", actor="alice")
+    gate("S alice's other conversation never replays her list",
+         r.get("status") == "abstain", r.get("reason", r.get("status")))
+    edir = os.path.join(org.data, "exports")
+    leaked = []
+    for name in (os.listdir(edir) if os.path.isdir(edir) else []):
+        if "milk" in open(os.path.join(edir, name),
+                          errors="replace").read().lower():
+            leaked.append(name)
+    gate("S no export file holds another conversation's data", leaked == [],
+         leaked[:2])
+    r = org.handle("export that as csv", session_id="sa", actor="alice")
+    written = [name for name in (os.listdir(edir) if os.path.isdir(edir) else [])
+               if "milk" in open(os.path.join(edir, name),
+                                 errors="replace").read().lower()]
+    gate("S the owning conversation still exports its own list",
+         r.get("status") == "done" and written, (r.get("status"), written))
+
+    # a plan quotes its owner's requests and its steps act on their records:
+    # another member must neither read nor continue it
+    r = org.handle("add milk to my shopping list and delete the meeting with Ana",
+                   session_id="pa", actor="alice")
+    gate("S alice's plan is unfinished", r.get("status") == "plan_repair",
+         r.get("status"))
+    r = org.handle("plan status", session_id="pb", actor="bob")
+    gate("S bob reads no plan of alice's",
+         r.get("plan") is None and "meeting with Ana" not in dump(r),
+         r.get("plan"))
+    r = org.handle("continue", session_id="pb", actor="bob")
+    gate("S bob cannot continue alice's plan",
+         "meeting with Ana" not in dump(r), dump(r)[:120])
+    r = org.handle("plan status", session_id="pa", actor="alice")
+    gate("S alice still has her plan", bool(r.get("plan")), r.get("plan"))
+    org.handle("cancel the plan", session_id="pa", actor="alice")
 
 
 # ---------------------------------------------------------------- N concurrency
@@ -631,8 +725,9 @@ def main():
     for fn in (paths_gates, records_gates, turn_gates, pending_gates,
                settings_gates, jobs_gates, export_gates, database_gates,
                document_gates, learned_gates, context_gates, policy_gates,
-               mcp_gates, concurrency_gates, restart_gates,
-               answer_text_gates, secret_gates, filesystem_gates):
+               mcp_gates, shared_workspace_gates, concurrency_gates,
+               restart_gates, answer_text_gates, secret_gates,
+               filesystem_gates):
         print("\n--- %s ---" % fn.__name__, flush=True)
         fn()
     print("\n%d gate(s) failed, %d residual risk(s) noted"

@@ -58,6 +58,15 @@ def _open(cfg):
     with _SESSIONS_LOCK:
         sid = uuid.uuid4().hex
         _SESSIONS[sid] = {"ctl": ctl, "token": secrets.token_urlsafe(32)}
+        # Once this process has served a workspace other than its own
+        # default, "no session" can never mean that default again - not even
+        # after the session is closed or evicted. Otherwise a caller whose
+        # session just ended would silently get the default workspace's data
+        # in its next sessionless call.
+        if (getattr(ctl, "user", "default") != "default"
+                or _workspace_root(ctl)
+                != os.path.abspath(_paths.data_root())):
+            _DEFAULT["served_multi"] = True
         _ORDER.append(sid)
         while len(_ORDER) > _state._MAX_SESSIONS:
             old = _ORDER.pop(0)
@@ -95,6 +104,8 @@ def _default_is_ambiguous():
     agrees with the default and the fallback stays exactly as it was.
     """
     default_root = os.path.abspath(_paths.data_root())
+    if _DEFAULT.get("served_multi"):
+        return True
     with _SESSIONS_LOCK:
         records = list(_SESSIONS.values())
     for record in records:
