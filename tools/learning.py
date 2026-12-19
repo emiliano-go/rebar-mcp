@@ -461,6 +461,8 @@ class LearningMixin:
         """
         name = str(getattr(self, "_org_scope", None) or "").strip()
         if not name:
+            name = str(getattr(self, "_turn_org", None) or "").strip()
+        if not name:
             name = str(self._binding_get().get("org") or "").strip()
         if not name:
             name = str(os.environ.get("REBAR_ORG") or "").strip()
