@@ -883,9 +883,14 @@ class RoutinesMixin:
         denied = self._cross_user_refusal("routine consolidation")
         if denied is not None:
             return denied
-        if self._org_name() is None:
+        org = self._org_name()
+        if org is None:
             return {"org": None, "reason": "no org configured",
                     "routines": 0, "written": None}
+        refused = self._org_learning_refusal("member")
+        if refused is not None:
+            refused.update({"routines": 0, "written": None})
+            return refused
         base = os.path.join(self.root, "users")
         uids = self._org_member_uids()
         if uids is None:
@@ -915,8 +920,11 @@ class RoutinesMixin:
             if tools:
                 keep[tok] = tools
         self._org_routines_save(keep)
-        return {"org": self._org_name(), "routines": len(keep),
-                "written": self._org_routines_path()}
+        return {"org": org, "routines": len(keep),
+                "written": self._org_routines_path(),
+                "scope": ("legacy_all_workspaces"
+                          if self._org_member_uids() is None
+                          else "membership")}
 
     def _routine_tool(self, toks):
         """The tool this person files this word under, when only one tool fits.

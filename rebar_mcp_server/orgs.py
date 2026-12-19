@@ -270,6 +270,406 @@ def _clean_detail(detail):
     return out
 
 
+# --------------------------------------------------------------- learning
+#: The shared learning layer: one versioned document beside the organisation.
+#: Each entry is keyed ``kind:key`` so a phrasing word and a routine word can
+#: never overwrite each other, and each carries its evidence plus the
+#: provenance of the last change (who, when, from what source).
+LEARNING_FILE = "learning.json"
+LEARNING_VERSION = 2
+LEARNING_KINDS = ("phrasing", "routine")
+
+
+def learning_key(kind, key):
+    """The stable id of one shared entry, ``kind:key``."""
+    return "%s:%s" % (kind, key)
+
+
+def learning_parts(entry_key):
+    """(kind, key) from one entry id; an id without a kind is ignored."""
+    kind, _, key = str(entry_key or "").partition(":")
+    return kind, key
+
+
+def _learning_provenance(actor, source, at=None, reason=None, lineage=None):
+    """Who changed one shared entry, when, and where the claim came from."""
+    out = {"actor": str(actor or ""), "at": at or _now(),
+           "source": str(source or "unknown")}
+    if reason:
+        out["reason"] = str(reason)
+    if lineage:
+        out["lineage"] = sorted(str(x) for x in lineage)
+    return out
+
+
+class LearningStore:
+    """One organisation's shared learning, with provenance and tombstones.
+
+    The store is per organisation (the tenant), not per process: every member
+    of one organisation reads the same document, and two organisations never
+    do. An entry is ``promoted`` (usable on a turn) or ``revoked`` (a
+    tombstone). Revocation never deletes the row, because a legacy file
+    written by an older process would otherwise bring the word back on the
+    next dual-read; the tombstone is what makes "revoked" outlive a stale copy.
+
+    Legacy ``phrasing.json`` and ``routines.json`` are still read first and the
+    versioned document is layered on top. That dual-read is the migration:
+    an upgraded installation keeps answering before any backfill runs, and
+    the first write (or an explicit migrate) fills the new document.
+    """
+
+    def __init__(self, root, org):
+        if not valid_org_id(org):
+            raise OrgError("invalid_org", "invalid organisation id")
+        self.root = os.path.abspath(root)
+        self.org = org
+        self.dir = os.path.join(self.root, "orgs", org)
+        self.path = os.path.join(self.dir, LEARNING_FILE)
+        self.lock_path = os.path.join(self.dir, ".learning.lock")
+        self.phrasing_path = os.path.join(self.dir, "phrasing.json")
+        self.routines_path = os.path.join(self.dir, "routines.json")
+
+    # -- reading -------------------------------------------------------
+    def _read_entries(self):
+        doc = _read_json(self.path, {})
+        entries = doc.get("entries") if isinstance(doc, dict) else None
+        if not isinstance(entries, dict):
+            return {}
+        return {str(k): v for k, v in entries.items()
+                if isinstance(v, dict) and learning_parts(k)[0]}
+
+    def _read_for_write(self):
+        """The entry map, or a refusal when an existing document is broken.
+
+        Every caller is about to replace this document from what it read.
+        Treating corruption as "empty" would silently drop every promoted
+        word and every tombstone, so a broken file refuses instead.
+        """
+        doc = _read_json_strict(self.path, {},
+                                "the organisation's learning file")
+        entries = doc.get("entries") if isinstance(doc, dict) else None
+        if entries is None:
+            return {}
+        if not isinstance(entries, dict) or any(
+                not isinstance(v, dict) for v in entries.values()):
+            raise OrgError(
+                "store_corrupt",
+                "the organisation's learning file is not an entry map")
+        return {str(k): dict(v) for k, v in entries.items()}
+
+    def legacy_phrasing(self):
+        doc = _read_json(self.phrasing_path, {})
+        words = doc.get("words") if isinstance(doc, dict) else None
+        return words if isinstance(words, dict) else {}
+
+    def legacy_routines(self):
+        doc = _read_json(self.routines_path, {})
+        rows = doc.get("routines") if isinstance(doc, dict) else None
+        return rows if isinstance(rows, dict) else {}
+
+    @staticmethod
+    def _legacy_routine_last(tools):
+        return max((str((v or {}).get("last") or "")
+                    for v in (tools or {}).values()), default="")
+
+    def entries(self, kind=None, include_revoked=False):
+        """Every entry: legacy files first, the versioned store last.
+
+        A stored entry always wins over a legacy one with the same id, which
+        is what lets a revocation tombstone outlive a stale legacy file. A
+        missing versioned document is not an error: it is an installation
+        that has not been backfilled yet.
+        """
+        merged = {}
+        for word, raw in self.legacy_phrasing().items():
+            word = str(word or "").strip().lower()
+            if not word:
+                continue
+            ent = raw if isinstance(raw, dict) else {}
+            lineage = [str(x) for x in (ent.get("lineage") or [])]
+            merged[learning_key("phrasing", word)] = {
+                "kind": "phrasing", "key": word, "state": "promoted",
+                "users": int(ent.get("users") or 0),
+                "uses": int(ent.get("uses") or 0),
+                "first": str(ent.get("first") or ""),
+                "last": str(ent.get("last") or ""),
+                "lineage": lineage,
+                "provenance": _learning_provenance(
+                    ent.get("by") or "legacy", "legacy:phrasing.json",
+                    at=ent.get("at") or ent.get("last") or "",
+                    lineage=lineage),
+                "revision": 0, "legacy": True,
+            }
+        for word, raw in self.legacy_routines().items():
+            word = str(word or "").strip().lower()
+            tools = raw if isinstance(raw, dict) else {}
+            if not word or not tools:
+                continue
+            last = self._legacy_routine_last(tools)
+            merged[learning_key("routine", word)] = {
+                "kind": "routine", "key": word, "state": "promoted",
+                "tools": dict(tools), "last": last,
+                "provenance": _learning_provenance(
+                    "legacy", "legacy:routines.json", at=last),
+                "revision": 0, "legacy": True,
+            }
+        for entry_id, raw in self._read_entries().items():
+            row_kind, key = learning_parts(entry_id)
+            if not row_kind or not key:
+                continue
+            ent = dict(raw)
+            ent.setdefault("kind", row_kind)
+            ent.setdefault("key", key)
+            ent.setdefault("state", "promoted")
+            ent.setdefault("provenance",
+                           _learning_provenance("unknown", "unknown"))
+            merged[entry_id] = ent
+        if not include_revoked:
+            merged = {k: v for k, v in merged.items()
+                      if v.get("state") == "promoted"}
+        if kind:
+            merged = {k: v for k, v in merged.items()
+                      if v.get("kind") == kind}
+        return dict(sorted(merged.items()))
+
+    def routines(self):
+        """``{word: {tool: filing}}`` for the active shared routines."""
+        out = {}
+        for ent in self.entries(kind="routine").values():
+            key = str(ent.get("key") or "")
+            tools = ent.get("tools")
+            if key and isinstance(tools, dict) and tools:
+                out[key] = tools
+        return dict(sorted(out.items()))
+
+    def summary(self, include_revoked=True):
+        """Entries with provenance, for an operator or a dashboard."""
+        ents = self.entries(include_revoked=include_revoked)
+        rows = []
+        for entry_id, ent in ents.items():
+            row = {"id": entry_id, "kind": ent.get("kind"),
+                   "key": ent.get("key"), "state": ent.get("state"),
+                   "provenance": ent.get("provenance") or {},
+                   "revision": int(ent.get("revision") or 0),
+                   "legacy": bool(ent.get("legacy"))}
+            if ent.get("kind") == "routine":
+                row["tools"] = ent.get("tools") or {}
+            else:
+                for name in ("users", "uses", "first", "last", "lineage"):
+                    if ent.get(name) not in (None, "", []):
+                        row[name] = ent[name]
+            rows.append(row)
+        return {"org": self.org, "path": self.path, "count": len(rows),
+                "active": len([r for r in rows
+                               if r["state"] == "promoted"]),
+                "revoked": len([r for r in rows
+                                if r["state"] == "revoked"]),
+                "legacy_present": bool(self.legacy_phrasing()
+                                       or self.legacy_routines()),
+                "entries": rows}
+
+    # -- writing -------------------------------------------------------
+    def _write_entries(self, entries):
+        _atomic_json(self.path, {"version": LEARNING_VERSION,
+                                 "org": self.org,
+                                 "entries": dict(sorted(entries.items()))})
+
+    @staticmethod
+    def _entry(kind, key, state, fields, provenance, revision):
+        ent = {"kind": kind, "key": key, "state": state,
+               "provenance": provenance,
+               "revision": int(revision or 0)}
+        for name in ("users", "uses", "first", "last", "lineage"):
+            if fields.get(name) not in (None, "", []):
+                ent[name] = fields[name]
+        if isinstance(fields.get("tools"), dict):
+            ent["tools"] = fields["tools"]
+        return ent
+
+    def upsert(self, kind, key, state, actor, source, evidence=None,
+               tools=None, reason=None):
+        """Promote or revoke one entry, serialised against every other writer."""
+        key = str(key or "").strip().lower()
+        if kind not in LEARNING_KINDS or not key:
+            raise OrgError("invalid_key",
+                           "a learning entry needs a known kind and a key")
+        with _file_lock(self.lock_path):
+            entries = self._read_for_write()
+            entry_id = learning_key(kind, key)
+            prev = entries.get(entry_id)
+            prev = prev if isinstance(prev, dict) else {}
+            fields = dict(prev)
+            for name in ("users", "uses", "first", "last"):
+                if evidence and evidence.get(name) not in (None, ""):
+                    fields[name] = evidence[name]
+            if evidence and evidence.get("lineage"):
+                fields["lineage"] = [str(x) for x in evidence["lineage"]]
+            if tools is not None:
+                fields["tools"] = {str(t): dict(v)
+                                   for t, v in tools.items()
+                                   if isinstance(v, dict)}
+            ent = self._entry(
+                kind, key, state, fields,
+                _learning_provenance(
+                    actor, source, reason=reason,
+                    lineage=(evidence or {}).get("lineage")
+                    or fields.get("lineage")),
+                int(prev.get("revision") or 0) + 1)
+            entries[entry_id] = ent
+            self._write_entries(entries)
+            return dict(ent)
+
+    def sync_phrasing(self):
+        """Rewrite the legacy phrasing document from the active entries."""
+        with _file_lock(self.lock_path):
+            words = {}
+            for entry_id, ent in self._read_for_write().items():
+                kind, key = learning_parts(entry_id)
+                if kind != "phrasing" or ent.get("state") != "promoted":
+                    continue
+                words[key] = {name: ent[name]
+                              for name in ("users", "uses", "first",
+                                           "last", "lineage")
+                              if ent.get(name) not in (None, "", [])}
+            _atomic_json(self.phrasing_path,
+                         {"version": 1,
+                          "words": dict(sorted(words.items()))})
+
+    def sync_routines(self):
+        """Rewrite the legacy routines document from the active entries."""
+        with _file_lock(self.lock_path):
+            rows = {}
+            for entry_id, ent in self._read_for_write().items():
+                kind, key = learning_parts(entry_id)
+                if (kind == "routine" and ent.get("state") == "promoted"
+                        and isinstance(ent.get("tools"), dict)):
+                    rows[key] = ent["tools"]
+            _atomic_json(self.routines_path,
+                         {"version": 1, "derived": _now(),
+                          "routines": dict(sorted(rows.items()))})
+
+    def replace_phrasing(self, words, actor, source="save"):
+        """Set the whole phrasing layer (the legacy ``_org_save`` contract).
+
+        The legacy document stays the interchange format, so an older process
+        reading the same organisation still sees the same words; the
+        versioned document beside it keeps the provenance the old format
+        cannot express.
+        """
+        clean = {}
+        for word, raw in (words or {}).items():
+            key = str(word or "").strip().lower()
+            if key:
+                clean[key] = dict(raw) if isinstance(raw, dict) else {}
+        with _file_lock(self.lock_path):
+            entries = self._read_for_write()
+            for entry_id, ent in list(entries.items()):
+                kind, key = learning_parts(entry_id)
+                if (kind == "phrasing" and ent.get("state") == "promoted"
+                        and key not in clean):
+                    del entries[entry_id]
+            for key, raw in clean.items():
+                entry_id = learning_key("phrasing", key)
+                prev = entries.get(entry_id)
+                prev = prev if isinstance(prev, dict) else {}
+                if prev.get("state") == "promoted":
+                    for name in ("users", "uses", "first", "last", "lineage"):
+                        if raw.get(name) not in (None, ""):
+                            prev[name] = raw[name]
+                    continue
+                entries[entry_id] = self._entry(
+                    "phrasing", key, "promoted", raw,
+                    _learning_provenance(actor, source,
+                                         lineage=raw.get("lineage")),
+                    int(prev.get("revision") or 0) + 1)
+            self._write_entries(entries)
+            _atomic_json(self.phrasing_path,
+                         {"version": 1,
+                          "words": dict(sorted(
+                              (k, {name: v[name]
+                                   for name in ("users", "uses", "first",
+                                                "last", "lineage")
+                                   if v.get(name) not in (None, "", [])})
+                              for k, v in clean.items()))})
+
+    def replace_routines(self, routines, actor, source="consolidate"):
+        """Set the whole routine layer, with provenance per word."""
+        clean = {}
+        for word, tools in (routines or {}).items():
+            key = str(word or "").strip().lower()
+            if not key or not isinstance(tools, dict):
+                continue
+            clean[key] = {str(t): dict(v) for t, v in tools.items()
+                          if isinstance(v, dict)}
+        with _file_lock(self.lock_path):
+            entries = self._read_for_write()
+            for entry_id, ent in list(entries.items()):
+                kind, key = learning_parts(entry_id)
+                if (kind == "routine" and ent.get("state") == "promoted"
+                        and key not in clean):
+                    del entries[entry_id]
+            for key, tools in clean.items():
+                entry_id = learning_key("routine", key)
+                prev = entries.get(entry_id)
+                prev = prev if isinstance(prev, dict) else {}
+                entries[entry_id] = self._entry(
+                    "routine", key, "promoted",
+                    {"tools": tools,
+                     "last": self._legacy_routine_last(tools)},
+                    _learning_provenance(
+                        actor, source,
+                        lineage=sorted({u for t in tools.values()
+                                        for u in (t.get("users") or [])})),
+                    int(prev.get("revision") or 0) + 1)
+            self._write_entries(entries)
+            _atomic_json(self.routines_path,
+                         {"version": 1, "derived": _now(),
+                          "routines": dict(sorted(clean.items()))})
+
+    def migrate(self, actor="migration"):
+        """Backfill the versioned document from the legacy files, once.
+
+        Idempotent: an id that already exists (promoted or revoked) is never
+        overwritten, so a tombstone survives a re-run and a second run reports
+        zero. The legacy files are left untouched as the rollback copy.
+        """
+        with _file_lock(self.lock_path):
+            entries = self._read_for_write()
+            added = {"phrasing": 0, "routine": 0}
+            for kind, rows in (("phrasing", self.legacy_phrasing()),
+                               ("routine", self.legacy_routines())):
+                for key, raw in sorted(rows.items()):
+                    key = str(key or "").strip().lower()
+                    entry_id = learning_key(kind, key)
+                    if not key or entry_id in entries:
+                        continue
+                    raw = raw if isinstance(raw, dict) else {}
+                    if kind == "phrasing":
+                        fields = {name: raw.get(name)
+                                  for name in ("users", "uses", "first",
+                                               "last", "lineage")}
+                        at = str(raw.get("last") or "")
+                    else:
+                        fields = {"tools": dict(raw),
+                                  "last": self._legacy_routine_last(raw)}
+                        at = fields["last"]
+                    ent = self._entry(
+                        kind, key, "promoted", fields,
+                        _learning_provenance(
+                            actor, "legacy:%s.json" % kind, at=at,
+                            lineage=fields.get("lineage")),
+                        1)
+                    ent["migrated"] = True
+                    entries[entry_id] = ent
+                    added[kind] += 1
+            if added["phrasing"] or added["routine"]:
+                self._write_entries(entries)
+            return {"migrated": added["phrasing"] + added["routine"],
+                    "phrasing": added["phrasing"],
+                    "routine": added["routine"],
+                    "total": len(entries), "path": self.path}
+
+
 class OrgStore:
     """The organisation registry under one data root.
 
@@ -1206,6 +1606,130 @@ class OrgStore:
                     "personal_user": str(actor), "for_turn": bool(for_turn)}
         except OrgError as exc:
             return exc.payload()
+
+    # -- shared learning ----------------------------------------------
+    def learning(self, org):
+        """The versioned shared-learning document of one organisation."""
+        return LearningStore(self.root, org)
+
+    def has_membership(self, org):
+        """Whether this organisation records who its members are.
+
+        A legacy deployment has an ``orgs/<id>`` directory and no
+        ``org.json``: there is no membership to check, so the old env-bound
+        behaviour is kept. Once the document exists, membership is the only
+        boundary and an unknown org name is not a workspace.
+        """
+        doc = _read_json(self._org_path(org, "org.json"), {})
+        return bool(doc and doc.get("id") and not doc.get("deleted"))
+
+    def _learning_role(self, org, actor, need="viewer"):
+        """(role, legacy) after the shared-learning membership check.
+
+        The organisation's own workspace is the tenant itself, not a person,
+        so it runs without a member row. Everyone else is checked against the
+        live member map on every call: a removed member's next turn is empty
+        because nothing was cached in the first place.
+        """
+        doc = _read_json(self._org_path(org, "org.json"), {})
+        if not doc or not doc.get("id"):
+            return None, True
+        if doc.get("deleted"):
+            raise OrgError("not_found", "no such organisation: %s" % org)
+        if str(actor or "") == org_workspace(org):
+            return "workspace", False
+        return self._require(org, actor, need, doc=doc), False
+
+    def learning_access(self, org, actor, need="viewer"):
+        """Whether one actor may touch the shared layer this turn."""
+        try:
+            role, legacy = self._learning_role(org, actor, need)
+            return {"ok": True, "org": org, "role": role,
+                    "legacy": legacy}
+        except OrgError as exc:
+            return exc.payload()
+
+    def learning_entries(self, org, actor, kind=None):
+        """Active shared entries one actor may read: membership is the filter."""
+        try:
+            self._learning_role(org, actor, "viewer")
+        except OrgError:
+            return {}
+        return self.learning(org).entries(kind=kind)
+
+    def learning_routines(self, org, actor):
+        """Active shared routines one actor may read."""
+        try:
+            self._learning_role(org, actor, "viewer")
+        except OrgError:
+            return {}
+        return self.learning(org).routines()
+
+    def learning_summary(self, org, actor, include_revoked=True):
+        """The layer with provenance, for an operator or a dashboard."""
+        try:
+            role, legacy = self._learning_role(org, actor, "viewer")
+        except OrgError as exc:
+            return exc.payload()
+        out = self.learning(org).summary(include_revoked=include_revoked)
+        out.update({"ok": True, "role": role, "legacy": legacy})
+        return out
+
+    def learning_promote(self, org, actor, kind, key, evidence=None,
+                         source=None):
+        """Promote one shared entry; a real organisation needs an admin."""
+        try:
+            role, legacy = self._learning_role(org, actor, "admin")
+        except OrgError as exc:
+            return exc.payload()
+        store = self.learning(org)
+        store.migrate(actor="backfill")
+        ent = store.upsert(kind, key, "promoted", actor,
+                           source or "promote", evidence=evidence)
+        if kind == "routine":
+            store.sync_routines()
+        else:
+            store.sync_phrasing()
+        self._audit(org, "learning.promote", actor, str(key),
+                    {"kind": kind, "source": source or "promote",
+                     "role": role, "legacy": legacy,
+                     "users": ent.get("users"), "uses": ent.get("uses")})
+        return {"ok": True, "org": org, "kind": kind, "key": key,
+                "role": role, "legacy": legacy, "entry": ent}
+
+    def learning_revoke(self, org, actor, kind, key, reason=None):
+        """Revoke one shared entry, keeping a tombstone with provenance."""
+        try:
+            role, legacy = self._learning_role(org, actor, "admin")
+        except OrgError as exc:
+            return exc.payload()
+        store = self.learning(org)
+        store.migrate(actor="backfill")
+        ent = store.upsert(kind, key, "revoked", actor, "revoke",
+                           reason=reason or "operator")
+        if kind == "routine":
+            store.sync_routines()
+        else:
+            store.sync_phrasing()
+        self._audit(org, "learning.revoke", actor, str(key),
+                    {"kind": kind, "reason": reason or "operator",
+                     "role": role, "legacy": legacy})
+        return {"ok": True, "org": org, "kind": kind, "key": key,
+                "role": role, "legacy": legacy, "entry": ent,
+                "remaining": len(store.entries(kind=kind))}
+
+    def learning_migrate(self, org, actor):
+        """Backfill the versioned layer from the legacy files, with an audit row."""
+        try:
+            role, legacy = self._learning_role(org, actor, "admin")
+        except OrgError as exc:
+            return exc.payload()
+        out = self.learning(org).migrate(actor=actor)
+        self._audit(org, "learning.migrate", actor, org,
+                    {"migrated": out["migrated"], "total": out["total"],
+                     "role": role, "legacy": legacy})
+        out.update({"ok": True, "org": org, "role": role, "legacy": legacy})
+        return out
 
 
 class ProfileStore:

@@ -158,6 +158,14 @@ def _check_open(cfg):
         "REBAR_MCP_ALLOWED_USERS", "").split(",") if part}
     if allowed_users and user not in allowed_users:
         raise ValueError("user %r is not served by this process" % user)
+    org = cfg.get("org")
+    if org is not None:
+        if not isinstance(org, str) or not org:
+            raise ValueError("org must be an organisation id")
+        shared = org_of_workspace(user)
+        if shared is not None and shared != org:
+            raise ValueError(
+                "an organisation workspace may only name its own organisation")
     data = cfg.get("data")
     if data is not None:
         if not isinstance(data, str) or not data:
@@ -418,6 +426,10 @@ def _controller(cfg):
                             or _flag("REBAR_MCP_ALLOW_CROSS_USER")
                             or org_of_workspace(cfg.get("user") or "") is not None),
         settings_root=cfg.get("settings_root"),
+        # Per-turn organisation, resolved from this session's own config and
+        # re-checked against membership on every read. Absent means the
+        # workspace principal (or the legacy env binding) decides.
+        org=cfg.get("org"),
     )
 
 
@@ -635,6 +647,7 @@ _METHOD_ALLOW = frozenset({
     "org_audit", "org_activity", "org_quota", "org_consume_turn",
     "org_note_turn",
     "org_scope", "org_report", "set_org", "user_directory",
+    "org_learning", "org_learning_migrate",
 })
 _ATTR_ALLOW = frozenset({
     "tools", "user", "data", "docs", "plan", "registry",
