@@ -146,6 +146,12 @@ class DocsAnswerMixin:
         if self.docs is None:
             self._docs_reload()
             if self.docs is None:
+                # An archive that failed to load is not an archive with
+                # nothing in it: the recorded failure answers with its
+                # reason and trace instead of falling through as no_tool.
+                failed = self._docs_failure_answer("query")
+                if failed is not None:
+                    return failed
                 return None
         try:
             _ingest, ce = self._docs_modules()

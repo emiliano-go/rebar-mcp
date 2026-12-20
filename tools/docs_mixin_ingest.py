@@ -49,9 +49,174 @@ from tools.docs_patterns import (
     _docs_cap,
 )
 
+# What to do about a recorded archive failure, per kind. The advice is part
+# of the answer rather than a log line: a person who asked a question and got
+# "the archive is unavailable" needs the next step in the same breath.
+_DOCS_FAILURE_ADVICE = {
+    "organ_missing": (
+        "Build the Rust organ (cargo build --release --manifest-path "
+        "organ-rs/Cargo.toml) or point REBAR_ORGAN_RS_BIN at rebar-organ, "
+        "then read the documents again."),
+    "archive_corrupt": (
+        "The archive on disk is not readable as it stands: reinitialise it "
+        "into a fresh directory (rebar-organ init) and read the documents "
+        "again."),
+    "storage": (
+        "The archive could not be written: check free space and permissions "
+        "for the workspace data directory, then read the documents again."),
+    "backend": (
+        "The Rust organ refused the request: check that rebar-organ runs "
+        "against this archive, then read the documents again."),
+    "ingest": (
+        "Reading the documents failed: retry once the archive is repaired."),
+}
+
 class DocsIngestMixin:
     def _docs_manifest_path(self):
         return os.path.join(self.data, "docs_manifest.json")
+    def _docs_failure_path(self):
+        """Where this workspace records why its archive is not readable.
+
+        Beside the manifest, under the same owner-scoped data root: a fresh
+        ToolCtl for the same owner (another process, another benchmark date)
+        has to know that an ingest failed, or the next question answers
+        no_tool as if the archive had never been asked for.
+        """
+        return os.path.join(self.data, "docs_ingest_error.json")
+    @staticmethod
+    def _docs_failure_kind(exc):
+        """What a person has to repair, from the exception that stopped us.
+
+        Only patterns that name a layer are read - a missing organ binary, an
+        unreadable archive, a write that hit the filesystem - so an ordinary
+        document-level error stays a generic ingest failure instead of being
+        dressed up as a broken deployment.
+        """
+        # a CalledProcessError's own text names the command and the exit
+        # code; the organ's complaint is on stderr, so read that too
+        msg = "%s %s %s" % (exc or "",
+                            getattr(exc, "stderr", "") or "",
+                            getattr(exc, "stdout", "") or "")
+        msg = msg.lower()
+        name = type(exc).__name__
+        if "rust organ binary not found" in msg or (
+                isinstance(exc, FileNotFoundError) and "rebar-organ" in msg):
+            return "organ_missing"
+        if any(w in msg for w in ("corrupt", "manifest", "checksum",
+                                 "truncated", "bad magic", "version mismatch",
+                                 "refused the ingest")):
+            return "archive_corrupt"
+        if isinstance(exc, OSError):
+            return "storage"
+        if name in ("CalledProcessError", "OrganError", "TimeoutExpired",
+                    "JSONDecodeError") or "organ" in msg or "daemon" in msg:
+            return "backend"
+        return "ingest"
+    def _docs_failure_record(self, exc, action="ingest", source=None):
+        """Persist an archive failure as a clear, owner-scoped answer.
+
+        Called only when the archive itself could not be read or written, not
+        for a request the archive answered with an ordinary refusal (a
+        missing path, a forgotten file, a folder over the cap). The record is
+        what a later turn reads, so the failure is never silent just because
+        the turn that caused it has ended.
+        """
+        kind = self._docs_failure_kind(exc)
+        why = "%s: %s" % (type(exc).__name__, exc)
+        if len(why) > 400:
+            why = why[:397] + "..."
+        state = {
+            "version": 1,
+            "at": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                timespec="seconds"),
+            "owner": str(getattr(self, "user", "") or ""),
+            "reason": "archive_unavailable",
+            "kind": kind,
+            "action": action,
+            "source": str(source) if source else None,
+            "detail": "the document archive is unavailable: %s" % why,
+            "error": {"kind": kind, "type": type(exc).__name__,
+                      "message": why},
+            "trace": [{"step": ("archive ingest" if action == "ingest"
+                                else "archive read"),
+                       "verdict": "failed",
+                       "reason": "archive_unavailable",
+                       "detail": why}],
+        }
+        path = self._docs_failure_path()
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            os.replace(tmp, path)
+        except OSError as e:
+            sys.stderr.write("rebar docs failure record write failed: %s\n" % e)
+        return state
+    def _docs_failure_state(self):
+        """The archive failure recorded for this workspace, or None.
+
+        Owner-scoped twice: the record lives under this ToolCtl's data root,
+        and a record written for another principal is ignored even when a
+        deployment hands two owners the same root.
+        """
+        path = self._docs_failure_path()
+        if not os.path.exists(path):
+            return None
+        try:
+            with open(path, encoding="utf-8") as fh:
+                state = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(state, dict) \
+                or state.get("reason") != "archive_unavailable":
+            return None
+        owner = state.get("owner")
+        mine = str(getattr(self, "user", "") or "")
+        if isinstance(owner, str) and owner and mine and owner != mine:
+            return None
+        return state
+    def _docs_failure_clear(self):
+        """The archive works again: the recorded failure is no longer true."""
+        try:
+            os.remove(self._docs_failure_path())
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            sys.stderr.write("rebar docs failure record clear failed: %s\n" % e)
+    def _docs_failure_answer(self, action="query", state=None):
+        """The recorded failure as an abstain a turn can return.
+
+        Same reason and trace for an explicit read and for a question that
+        needed the archive: the reason names the layer, the detail names what
+        failed, and the trace keeps the step for a reader of the decision
+        record. None when nothing failed.
+        """
+        state = state if isinstance(state, dict) else self._docs_failure_state()
+        if not state:
+            return None
+        err = state.get("error") if isinstance(state.get("error"), dict) else {}
+        kind = err.get("kind") or state.get("kind") or "ingest"
+        out = {
+            "status": "abstain",
+            "reason": "archive_unavailable",
+            "tool": "docs",
+            "action": action,
+            "detail": state.get("detail")
+                      or "the document archive is unavailable",
+            "error": {"kind": kind,
+                      "type": err.get("type") or "",
+                      "message": err.get("message") or ""},
+            "trace": list(state.get("trace") or []),
+            "retryable": True,
+        }
+        advice = _DOCS_FAILURE_ADVICE.get(kind)
+        if advice:
+            out["advice"] = advice
+        if out["trace"]:
+            # the pipeline's own trace channel, so a reader of
+            # fallback_trace sees the archive step instead of an empty path
+            out["fallback_trace"] = list(out["trace"])
+        return out
     def _docs_drop(self):
         """Release the loaded archive, including its Rust organ process.
 
@@ -339,7 +504,15 @@ class DocsIngestMixin:
         if len(files) > _docs_cap():
             return {"status": "abstain", "reason": "no_tool",
                     "detail": "docs folder exceeds %d files" % _docs_cap()}
-        ingest, _ce = self._docs_modules()
+        try:
+            ingest, _ce = self._docs_modules()
+        except Exception as exc:
+            # The ingest layer itself is not importable (a bare tool server,
+            # a broken checkout). That is the archive being unavailable, not
+            # the folder being unreadable, and it gets its own named answer.
+            return self._docs_failure_answer(
+                "ingest", self._docs_failure_record(
+                    exc, action="ingest", source=src))
         kept, skipped, total = [], [], 0
         for f in files:
             try:
@@ -379,13 +552,11 @@ class DocsIngestMixin:
             # length disagrees with the manifest is one) is an answer, not a
             # crash: the caller gets a named refusal and the running archive
             # is left untouched, instead of a 500 that hides which step failed.
-            _why = "%s: %s" % (type(exc).__name__, exc)
-            if len(_why) > 400:
-                _why = _why[:397] + "..."
-            return {"status": "abstain", "reason": "no_tool",
-                    "detail": "the document archive refused the ingest (%s). "
-                              "Repair the archive (rebar-organ init into a "
-                              "fresh directory) and try again." % _why}
+            # The refusal is recorded, so the next turn knows the archive is
+            # unavailable instead of reading its absence as no_tool.
+            return self._docs_failure_answer(
+                "ingest", self._docs_failure_record(
+                    exc, action="ingest", source=src))
         # The document context window and the retrieval count are harness
         # settings, and the organ is a layer below the harness: it takes them
         # as plain data on ctx (consumer_text.ranked_spans) instead of
@@ -439,10 +610,22 @@ class DocsIngestMixin:
         if src not in _seen_src:
             _entries.append([src, bool(everything)])
         _tmp = _mp + ".tmp"
-        with open(_tmp, "w") as _fh:
-            json.dump({"paths": _entries,
-                       "forgotten": _man.get("forgotten") or []}, _fh)
-        os.replace(_tmp, _mp)
+        try:
+            with open(_tmp, "w") as _fh:
+                json.dump({"paths": _entries,
+                           "forgotten": _man.get("forgotten") or []}, _fh)
+            os.replace(_tmp, _mp)
+        except OSError as exc:
+            # The documents are loaded for this turn, but the manifest that
+            # re-opens them after a restart could not be written: say so on
+            # the result and keep the failure for the session that will find
+            # the archive missing. Reporting "done" alone would make the next
+            # start answer no_tool with no clue.
+            _manifest_error = self._docs_failure_record(
+                exc, action="ingest", source=src)
+        else:
+            _manifest_error = None
+            self._docs_failure_clear()
         try:
             remembered = self._documentary_memory(doc, ctx.get("sections"),
                                                  kept)
@@ -468,22 +651,53 @@ class DocsIngestMixin:
              "files": len(kept), "bytes": len(doc), "source": src,
              "documents_only": docsonly, "skipped": skipped,
              "memory": remembered, "imprint": imprinted}
+        if _manifest_error:
+            r["manifest"] = {"written": False,
+                             "error": (_manifest_error.get("error") or {}
+                                       ).get("message") or ""}
         if note:
             r["note"] = note
         return r
     def _docs_reload(self):
-        if self.docs is not None or not os.path.exists(self._docs_manifest_path()):
-            return
+        """Re-open the workspace archive from its manifest.
+
+        Returns the archive-unavailable answer when the manifest lists
+        documents but they cannot be read, so a caller that expected the
+        archive can say why instead of treating the empty result as
+        no_tool. A manifest that is itself unreadable is the same failure
+        named at the file it came from.
+        """
+        if self.docs is not None:
+            return None
+        mp = self._docs_manifest_path()
+        if not os.path.exists(mp):
+            return None
         try:
-            man = json.load(open(self._docs_manifest_path()))
-            for entry in man.get("paths", []):
-                if isinstance(entry, (list, tuple)) and len(entry) == 2:
-                    p, ev = str(entry[0]), bool(entry[1])
-                else:  # legacy flat paths + one global mode
-                    p, ev = str(entry), bool(man.get("everything"))
-                self._docs_ingest(p, ev)
+            with open(mp) as fh:
+                man = json.load(fh)
         except Exception as e:
             sys.stderr.write("rebar docs reload failed: %s\n" % e)
+            return self._docs_failure_answer(
+                "query", self._docs_failure_record(
+                    e, action="reload", source=mp))
+        if not isinstance(man, dict):
+            return None
+        for entry in man.get("paths", []):
+            if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                p, ev = str(entry[0]), bool(entry[1])
+            else:  # legacy flat paths + one global mode
+                p, ev = str(entry), bool(man.get("everything"))
+            try:
+                out = self._docs_ingest(p, ev)
+            except Exception as e:
+                sys.stderr.write("rebar docs reload failed: %s\n" % e)
+                return self._docs_failure_answer(
+                    "query", self._docs_failure_record(
+                        e, action="reload", source=p))
+            if isinstance(out, dict) \
+                    and out.get("reason") == "archive_unavailable":
+                return out
+        return None
     def _docs_excluded(self):
         """The file names this archive is not holding any more.
 
@@ -559,6 +773,9 @@ class DocsIngestMixin:
             return {"status": "done", "tool": "docs", "action": "forget",
                     "document": name, "memory": forgotten}
         self._docs_drop()
+        # the archive is gone on purpose: a failure recorded for it is no
+        # longer a fact about anything the person is asking about
+        self._docs_failure_clear()
         if os.path.exists(self._docs_manifest_path()):
             os.remove(self._docs_manifest_path())
         # The index is not the memory. Every section written at ingest lives in
