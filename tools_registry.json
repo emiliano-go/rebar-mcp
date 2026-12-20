@@ -987,6 +987,10 @@
     "city": "place",
     "date": "date"
    },
+   "field_labels": {
+    "title": "Destination",
+    "city": "Destination"
+   },
    "hard_fields": [
     "city"
    ],
