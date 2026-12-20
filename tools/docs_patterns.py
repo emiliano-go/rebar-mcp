@@ -41,9 +41,13 @@ DOCS_MAX_FILES = 8000
 
 def _docs_cap():
     # tool_ctl.DOCS_MAX_FILES is the historical patch point (suites set the
-    # cap there); read through it so the override reaches this mixin
+    # cap there); read the module's own attribute map rather than getattr().
+    # In the MCP server process `rebartools.tool_ctl` is the proxy module:
+    # getattr() would issue a sessionless rebar_engine_attr call back into
+    # this very server and fail with "a session is required".
     tc = sys.modules.get("rebartools.tool_ctl")
-    return getattr(tc, "DOCS_MAX_FILES", DOCS_MAX_FILES) if tc else DOCS_MAX_FILES
+    cap = vars(tc).get("DOCS_MAX_FILES") if tc is not None else None
+    return cap if isinstance(cap, int) else DOCS_MAX_FILES
 
 DOCS_MAX_BYTES = 200 * 1024 * 1024
 DOCS_DOC_EXT = DOC_EXT
