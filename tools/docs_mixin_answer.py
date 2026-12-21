@@ -556,7 +556,8 @@ class DocsAnswerMixin:
         if refusal is not None:
             f = data[0][0]
             return {"status": "done", "tool": "docs", "action": "query",
-                    "value": refusal, "source": os.path.basename(f)}
+                    "value": refusal, "source": os.path.basename(f),
+                    "refused": True}
         return None
     def _docs_citation_answer(self, text):
         """The source of the last data answer, when the owner asks for it.
@@ -614,7 +615,23 @@ class DocsAnswerMixin:
             return None   # code/research lane owns the turn
         if self.docs is None:
             self._docs_reload()
-        return self._docs_business_answer(text)
+        ans = self._docs_business_answer(text)
+        if isinstance(ans, dict) and (
+                ans.get("status") != "done" or ans.get("refused")):
+            # A refusal from a data file that the question did not name must
+            # not swallow a text answer: "how much did the workshop and venue
+            # cost" matched an unrelated old orders XML in the inbox and
+            # refused for a missing cost field, while the ingested notes
+            # answer $42. Keep the refusal only when the turn actually names
+            # a loaded data file (or an explicit data extension).
+            low = (text or "").lower()
+            names = [os.path.basename(f).lower()
+                     for f in self._docs_data_files()]
+            named = any(name and name in low for name in names) or bool(
+                re.search(r"\.(?:xml|csv|json)\b", low))
+            if not named:
+                return None
+        return ans
     def _business_followup(self, text):
         """A short follow-up rewritten onto the last business question.
 
