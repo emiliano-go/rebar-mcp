@@ -105,6 +105,17 @@ def _replace_words(expr):
     for pattern, symbol in _WORD_OPS:
         expr = re.sub(pattern, symbol, expr, flags=re.I)
     expr = re.sub(r"\bnegative\s+", "-", expr, flags=re.I)
+    # Root/power phrasing a person uses in math questions. The expression
+    # stays numeric (fractional powers are bounded by _power), so no names
+    # ever enter the AST walk.
+    expr = re.sub(r"\b(?:the\s+)?square\s+root\s+of\s+"
+                  r"(\d+(?:\.\d+)?)\b", r"(\1 ** 0.5)", expr, flags=re.I)
+    expr = re.sub(r"\b(?:the\s+)?cube\s+root\s+of\s+"
+                  r"(\d+(?:\.\d+)?)\b", r"(\1 ** (1/3))", expr, flags=re.I)
+    expr = re.sub(r"\bsqrt\s*\(\s*([^()]+)\s*\)", r"(\1 ** 0.5)",
+                  expr, flags=re.I)
+    expr = re.sub(r"\b(?:the\s+)?square\s+of\s+(\d+(?:\.\d+)?)\b",
+                  r"(\1 ** 2)", expr, flags=re.I)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s+squared\b", r"(\1 ** 2)", expr, flags=re.I)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s+cubed\b", r"(\1 ** 3)", expr, flags=re.I)
     expr = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " * ", expr, flags=re.I)
