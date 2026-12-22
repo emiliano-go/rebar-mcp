@@ -676,8 +676,12 @@ class DocsAnswerMixin:
     def _docs_answer(self, text, depth=False, memory_only=False):
         """Consumer QA over the loaded archive. Answer/conflict -> response dict;
         abstain -> None with the reason stashed for the final no_tool note."""
-        _doc_code = None if memory_only else self._docs_code_example(text)
-        if _doc_code is None and _docs_non_doc_intent(text) and COMMAND_QUESTION_RE.match(text or "") is None:
+        _wants_process_diagram = bool(
+            re.search(r"\b(?:diagram|mermaid|graph|flowchart|chart|step\s+by\s+step)\b", text or "", re.I)
+            and re.search(r"\b(?:how|explain|describe|walk|work|works|process|flow)\b", text or "", re.I)
+        )
+        _doc_code = None if (memory_only or _wants_process_diagram) else self._docs_code_example(text)
+        if _doc_code is None and not _wants_process_diagram and _docs_non_doc_intent(text) and COMMAND_QUESTION_RE.match(text or "") is None:
             return None   # code/research lane owns this turn
         # read gate: a principal may be barred from the archive entirely
         ok, note = self.policy.allowed(self.user, {
@@ -712,7 +716,7 @@ class DocsAnswerMixin:
         # rewrite into the measured explain path. A family plural ("how
         # do the G series work") stays as written - the roster branch owns
         # it; a bare pronoun resolves to the last docs topic.
-        mh = None if _doc_code is not None else HOW_WORKS_RE.match(q)
+        mh = None if (_doc_code is not None or _wants_process_diagram) else HOW_WORKS_RE.match(q)
         if mh:
             subj = mh.group(1).strip()
             if not re.match(r"^[a-z][\s-]*(?:series|rules|family|class|"
