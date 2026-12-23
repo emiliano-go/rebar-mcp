@@ -119,6 +119,15 @@ class ResearchMixin:
     def _research_command(self, text, low):
         if not (re.search(r"\breport\b", low) or low.startswith("research")):
             return None
+        # A question that merely mentions the word "report" ("What is
+        # Report Schema?") is a docs lookup, not a request to write a
+        # research report.  Require an explicit research/authoring shape.
+        if re.match(r"^(?:what|who|where|when|why|how|is|are|was|were|"
+                    r"does|do|did|can|should|explain|define|describe)\b",
+                    low) and not re.search(
+                        r"\b(?:research|write|produce|prepare|compose|"
+                        r"give me|make me|create)\b", low):
+            return None
         rl = self._research_module()
         pages = int(getattr(rl, "WORDS_PER_PAGE", 500) or 500)
         target = 2 * pages
