@@ -759,6 +759,19 @@ class DocsAnswerMixin:
                         q, self.docs.get("doc") or self.docs["ctx"].get("doc"))
                     if mstatus == "answer":
                         status, value, span = mstatus, mvalue, mspan
+                if status == "conflict" and q.lower().startswith("explain "):
+                    # A concept question rephrased as "explain X" can collide
+                    # with a CLI command named X (e.g. "trustsight explain").
+                    # Retry as a definition; keep the conflict if that also
+                    # cannot answer.
+                    try:
+                        alt = ce.answer(
+                            "what is " + q[8:], self.docs["L"],
+                            self.docs["ctx"], depth=depth)
+                    except Exception:
+                        alt = None
+                    if alt and alt[0] == "answer":
+                        status, value, span = alt
         except Exception as e:
             sys.stderr.write("rebar docs answer failed: %s\n" % e)
             self._docs_note = "docs layer error: %s" % e
